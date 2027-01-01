@@ -734,6 +734,7 @@ const sheet = $<HTMLDialogElement>('sheet');
 let plan: { frame: Frame; typed: string[] | null; pos: number; error: string } = { frame: coord, typed: null, pos: 0, error: '' };
 let dropping = '';
 let asking = false;
+let way: 'here' | 'typed' = 'here';
 
 /** Sobald etwas offen ist, steht das Format fest. Auch ein gespeicherter Stand oder ein Umkreis soll bedienbar bleiben. */
 const started = (): boolean => usedVars(coord).length + coord.blocks.length > 0 || name !== '' || setup.around !== 'off';
@@ -771,7 +772,7 @@ function renderSheet(): void {
     rest.append(...(mode === 'vars' ? limitSection() : []), ...saveSection());
     if (!ready) rest.append(make('p', mode === 'vars' ? 'Geht, sobald Variablen gesetzt sind.' : 'Geht, sobald eine Rechnung gesetzt ist.', 'hint'));
     sheet.replaceChildren(head, choose('Art', mode, [['vars', 'Variablen'], ['calc', 'Rechnung']], (m) => { setMode(m); renderInput(); renderSheet(); }),
-      ready ? againSection() : startSection(), rest, ...loadSection());
+      ...(ready ? [againSection()] : startSection()), rest, ...loadSection());
   }
   if (!plan.typed || !sheet.open) return;
   sheet.querySelectorAll('button')[at]?.focus();
@@ -812,24 +813,29 @@ function againSection(): HTMLElement {
   return box;
 }
 
-function startSection(): HTMLElement {
-  const go = make('div', '', 'two');
-  const here = button('', () => withLocation(here, (f) => {
-    const next = inSystem(f, plan.frame.sys);
-    const other = next.sys === plan.frame.sys ? '' : `. ${SYSTEMS[plan.frame.sys].name} gilt hier nicht, darum ${SYSTEMS[next.sys].name}`;
-    newWaypoint(next, `Standort übernommen, auf ${Math.round(f.accuracy)} m genau${other}`, mode);
-  }), 'primary');
-  here.append(make('span', 'Standort'));
-  go.append(here, button('Einfügen', () => {
-    // UTM braucht eine Zone: die von hier, bis man sie ändert.
-    const at = near(coord) ?? START;
-    plan.frame = { ...plan.frame, zone: fromLatLon('utm', at)?.zone ?? 32 };
-    plan.typed = SYSTEMS[plan.frame.sys].places.flat().map(() => '');
-    plan.pos = 0;
-    plan.error = '';
-    renderSheet();
-  }, 'primary'));
-  return go;
+/** Woher der neue Wegpunkt kommt. Erst «Einfügen» löst etwas aus. */
+function startSection(): HTMLElement[] {
+  const go = button('', () => {
+    if (way === 'typed') { startTyping(); return; }
+    withLocation(go, (f) => {
+      if (!go.isConnected) return; // inzwischen umgeschaltet
+      const next = inSystem(f, plan.frame.sys);
+      const other = next.sys === plan.frame.sys ? '' : `. ${SYSTEMS[plan.frame.sys].name} gilt hier nicht, darum ${SYSTEMS[next.sys].name}`;
+      newWaypoint(next, `Standort übernommen, auf ${Math.round(f.accuracy)} m genau${other}`, mode);
+    });
+  }, 'primary full');
+  go.append(make('span', 'Einfügen'));
+  return [choose('Herkunft', way, [['here', 'Standort'], ['typed', 'Manuell']], (w) => { way = w; renderSheet(); }), go];
+}
+
+function startTyping(): void {
+  // UTM braucht eine Zone: die von hier, bis man sie ändert.
+  const at = near(coord) ?? START;
+  plan.frame = { ...plan.frame, zone: fromLatLon('utm', at)?.zone ?? 32 };
+  plan.typed = SYSTEMS[plan.frame.sys].places.flat().map(() => '');
+  plan.pos = 0;
+  plan.error = '';
+  renderSheet();
 }
 
 /** Jede Stelle ein Feld, darunter die Ziffern. */
