@@ -5,17 +5,19 @@ import '@fontsource/barlow/latin-600.css';
 import '@fontsource/barlow/latin-700.css';
 import './style.css';
 import {
-  choices, commonGmm, distance, format, formatDistance, freeLetter, fromLatLon, layout, maxDigit, MAX_VARS,
-  parse, points, setSlot, slotName, solve, usedVars, type Coord, type Point,
+  blockAt, choices, combos, commonGmm, distance, dropBlock, format, formatDistance, freeLetter, fromLatLon, isDigitVar, layout,
+  MAX_COMBOS, maxDigit, parse, points, restore, setBlock, setSlot, slotName, solve, usedVars, type Block, type Coord, type Point,
 } from './coords';
 import { compile } from './formula';
 import { LAYERS, tileLayer } from './layers';
+import { blockRange, inside, varRange, type Circle } from './limit';
 import { boxOf, groups, load as loadFeatures } from './overpass';
 import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './rate';
 import { COLOR, icon, shape } from './shape';
 import { strip } from './strip';
 import { SYSTEM_IDS, SYSTEMS, type LatLon, type SystemId } from './systems';
 import { steepness } from './terrain';
+import { summary, valueList } from './values';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const make = (tag: string, text = '', cls = '') => {
@@ -47,27 +49,59 @@ type Mark = 'fits' | 'searched' | 'hidden';
 let marks: Record<string, Mark> = {};
 /** Variable, für die gerade die Lösung gewählt wird. */
 let solving = '';
+/** Einzelne Stellen ausprobieren oder Rechnungen hinterlegen. */
+let mode: 'vars' | 'calc' = 'vars';
+let allVars = false;
+/** Für eine Rechnung markierte Stellen. */
+let range: { from: number; to: number } | null = null;
+
+/** Umkreis um die Basis (meist die Koordinate aus dem Listing) oder den Standort von damals. */
+interface Setup { base: LatLon | null; around: 'off' | 'base' | 'me'; me: LatLon | null; size: number; unit: 'm' | 'km' }
+let setup: Setup = { base: START, around: 'off', me: null, size: 3, unit: 'km' };
+
+function circle(): Circle | null {
+  const at = setup.around === 'base' ? setup.base : setup.around === 'me' ? setup.me : null;
+  return at && setup.size > 0 ? { at, radius: setup.size * (setup.unit === 'km' ? 1000 : 1) } : null;
+}
+
+/** So viele Punkte zeigt die Karte höchstens. */
+const MAX_SHOWN = 1000;
+type Problem = '' | 'values' | 'many' | 'limit' | 'invalid';
+let last: { coord: Coord; setup: Setup; out: { list: Point[]; total: number; inside: number; problem: Problem } } | null = null;
+
+/** Die möglichen Punkte nach Werten und Umkreis, oder warum es keine zu zeigen gibt. */
+function possible() {
+  if (last?.coord === coord && last.setup === setup) return last.out;
+  const ring = circle();
+  const all = points(coord);
+  const list = ring ? all.filter((p) => inside(ring, p)) : all;
+  const problem: Problem = combos(coord) === 0 ? 'values' : combos(coord) > MAX_COMBOS || list.length > MAX_SHOWN ? 'many'
+    : all.length === 0 ? 'invalid' : list.length === 0 ? 'limit' : '';
+  last = { coord, setup, out: { list: problem ? [] : list, total: all.length, inside: list.length, problem } };
+  return last.out;
+}
 
 function load(): void {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? 'null');
     if (!s) return;
-    // Über setSlot prüfen, damit ein kaputter Speicher die App nicht lahmlegt.
-    // Frühere Fassungen kannten nur GMM.
-    const c: Coord = { ...s.coord, sys: s.coord.sys ?? 'gmm', zone: s.coord.zone ?? 0 };
-    if (SYSTEMS[c.sys]?.places.flat().length === c.slots.length) coord = setSlot(c, 0, c.slots[0]) ?? coord;
+    const c = restore(s.coord);
+    if (c) coord = c;
     slot = SYSTEMS[coord.sys].first;
+    if (s.mode === 'calc') mode = 'calc';
+    const only = usedVars(coord).length === 0 ? points(coord)[0] : null;
+    setup = { ...setup, base: only ? { lat: only.lat, lon: only.lon } : null, ...s.setup };
     if (LAYERS[s.layer]) layer = s.layer;
     for (const [k, v] of Object.entries(s.marks ?? {})) {
       if (v !== 'fits' && v !== 'searched' && v !== 'hidden') continue;
       const old = /^([NS])([EW])(\d{15})$/.exec(k); // frühere Schlüssel: GMM-Ziffern
-      const p = old && points({ sys: 'gmm', zone: 0, ns: old[1] as 'N', ew: old[2] as 'E', slots: [...old[3]], vars: {} })[0];
+      const p = old && points({ sys: 'gmm', zone: 0, ns: old[1] as 'N', ew: old[2] as 'E', slots: [...old[3]], blocks: [], vars: {} })[0];
       marks[p ? keyOf(p) : k] = v;
     }
   } catch { /* ohne Speicher starten */ }
 }
 function save(): void {
-  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks })); } catch { /* privat surfen */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks, mode, setup })); } catch { /* privat surfen */ }
 }
 
 let toastTimer = 0;
@@ -81,19 +115,20 @@ function toast(text: string): void {
 
 // ---------- Ändern und rückgängig machen ----------
 
-const past: { coord: Coord; marks: Record<string, Mark> }[] = [];
+const past: { coord: Coord; marks: Record<string, Mark>; setup: Setup }[] = [];
 let lastTag = '';
 let lastTime = 0;
 
 /** Jede Änderung läuft hier durch. Gleiche tags kurz nacheinander (ein Ziehen) sind ein Schritt. */
-function update(next: Coord, tag = '', nextMarks = marks): void {
+function update(next: Coord, tag = '', nextMarks = marks, nextSetup = setup): void {
   const now = Date.now();
-  if (!tag || tag !== lastTag || now - lastTime > 800) past.push({ coord, marks });
+  if (!tag || tag !== lastTag || now - lastTime > 800) past.push({ coord, marks, setup });
   if (past.length > 50) past.shift();
   lastTag = tag;
   lastTime = now;
   coord = next;
   marks = nextMarks;
+  setup = nextSetup;
   save();
   closeConfirm();
   paintUndo();
@@ -103,8 +138,9 @@ function undo(): void {
   const old = past.pop();
   if (!old) return;
   lastTag = '';
-  ({ coord, marks } = old);
+  ({ coord, marks, setup } = old);
   solving = '';
+  range = null;
   save();
   closeConfirm();
   paintUndo();
@@ -129,16 +165,17 @@ function confirmChange(text: string): void {
 }
 
 /** Ersetzt die ganze Koordinate und fragt nach. */
-function replace(next: Coord, message: string, nextMarks = marks): void {
-  update(next, '', nextMarks);
+function replace(next: Coord, message: string, nextMarks = marks, nextSetup = setup): void {
+  update(next, '', nextMarks, nextSetup);
   solving = '';
+  range = null;
   renderView();
   confirmChange(message);
 }
 
 function renderView(): void {
   if ($('result').hidden) { renderInput(); return; }
-  if (!usedVars(coord.slots).includes(openVar)) openVar = '';
+  if (!usedVars(coord).includes(openVar)) openVar = '';
   refresh();
   renderBar();
 }
@@ -147,12 +184,15 @@ function renderView(): void {
 
 function renderSign(): void {
   const cell = (i: number) => {
+    const block = blockAt(coord, i);
     const t = coord.slots[i];
-    const single = t.length === 1;
-    const b = button(single ? t : `ƒ${compile(t)?.vars.join('') ?? ''}`, () => { slot = i; renderInput(); },
-      /^\d$/.test(t) ? '' : single ? 'open' : 'open calc');
-    b.setAttribute('aria-label', `${slotName(i, coord)}: ${t}`);
-    b.setAttribute('aria-pressed', String(i === slot));
+    const b = button(block ? (block.len === 1 ? `ƒ${compile(block.text)!.vars.join('')}` : block.text) : t, () => {}, block ? 'open calc' : /\d/.test(t) ? '' : 'open');
+    // Finger und Maus laufen über #sign, hier kommt nur die Tastatur an.
+    b.addEventListener('click', (e) => { if (e.detail === 0) tapSlot(i); });
+    b.dataset.slot = String(i);
+    if (block) b.style.cssText = `flex-grow:${block.len};max-width:${block.len * 48}px`;
+    b.setAttribute('aria-label', `${block ? blockName(block.at, block.len) : slotName(i, coord)}: ${block?.text ?? t}`);
+    b.setAttribute('aria-pressed', String(mode === 'vars' ? i === slot : !!range && i >= range.from && i <= range.to));
     return b;
   };
   const hemi = (text: string, flipped: Partial<Coord>) => {
@@ -160,12 +200,19 @@ function renderSign(): void {
     b.setAttribute('aria-label', `Himmelsrichtung ${text}, antippen zum Wechseln`);
     return b;
   };
-  const list = points(coord);
-  const lat = list[0]?.lat ?? (coord.ns === 'S' ? -1 : 47);
+  const { list } = possible();
+  const lat = list[0]?.lat ?? setup.base?.lat ?? (coord.ns === 'S' ? -1 : 47);
   const { rows } = SYSTEMS[coord.sys];
   for (const row of [0, 1] as const) {
-    const parts = layout(coord, row, lat).map((x, i) => {
-      if (typeof x === 'number') return cell(x);
+    let covered: Block | undefined; // ein Knopf für die ganze Rechnung, auch über den Punkt hinweg
+    const parts = layout(coord, row, lat).flatMap((x, i) => {
+      if (typeof x === 'number') {
+        const block = blockAt(coord, x);
+        if (block && block.at !== x) { if (x === block.at + block.len - 1) covered = undefined; return []; }
+        if (block && block.len > 1) covered = block;
+        return cell(x);
+      }
+      if (covered) return [];
       const kind = rows[row][i];
       if (kind === 'n') return hemi(x, { ns: x === 'N' ? 'S' : 'N' });
       if (kind === 'e') return hemi(x, { ew: x === 'E' ? 'W' : 'E' });
@@ -179,13 +226,86 @@ function renderSign(): void {
     // Leerzeichen zwischen den Stellen macht der Abstand, nicht der Text.
     $(row === 0 ? 'row1' : 'row2').replaceChildren(...parts.filter((e) => e.textContent !== ' '));
   }
-  $('sign').className = `sign ${coord.sys}`;
+  $('sign').className = `sign ${coord.sys} ${mode}`;
   $<HTMLSelectElement>('format').value = coord.sys;
   $('extra').textContent = coord.sys === 'gmm' || !list.length ? '' : `GMM ${commonGmm(list)}`;
 }
 
 /** Die ganze Eingabe als Text, den «Einfügen» wieder lesen kann. */
-const asText = (lat: number) => format(coord, coord.slots.map((t) => (t.length > 1 ? `(${t})` : t)), lat).join('\n');
+const asText = (lat: number) => format(coord, coord.slots.map((t, i) => {
+  const b = blockAt(coord, i);
+  return !b ? t : b.at === i ? `(${b.text})#${b.len}` : '';
+}), lat).join('\n');
+
+/** «Nord, 1. bis 3. Nachkommastelle» */
+function blockName(at: number, len: number): string {
+  const a = slotName(at, coord);
+  if (len === 1) return a;
+  const b = slotName(at + len - 1, coord).split(', ')[1];
+  const [x, y] = [a, b].map((t) => t.replace(/(?<=\d\.) Nachkommastelle$/, ''));
+  return y === b ? `${a} bis ${b}` : `${x} bis ${b}`;
+}
+
+// ---------- Stellen wählen ----------
+
+const rowOf = (i: number) => (i < SYSTEMS[coord.sys].places[0].length ? 0 : 1);
+
+/** Markiert von a bis b. Berührte Rechnungen kommen ganz dazu. */
+function mark(a: number, b: number): void {
+  const lo = Math.min(a, b), hi = Math.max(a, b);
+  const end = blockAt(coord, hi);
+  range = { from: blockAt(coord, lo)?.at ?? lo, to: end ? end.at + end.len - 1 : hi };
+}
+
+function tapSlot(i: number): void {
+  const block = blockAt(coord, i);
+  if (mode === 'vars' && !block) { slot = i; renderInput(); return; }
+  if (mode === 'vars') setMode('calc');
+  // Nach der ersten Stelle die letzte antippen: alles dazwischen gehört dazu.
+  const open = range && !(blockAt(coord, range.from)?.len === range.to - range.from + 1);
+  if (!block && range && open && rowOf(i) === rowOf(range.from) && (i < range.from || i > range.to)) mark(Math.min(i, range.from), Math.max(i, range.to));
+  else mark(i, i);
+  renderInput();
+}
+
+{
+  const sign = $('sign');
+  const slotAt = (e: PointerEvent): number | null => {
+    const n = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-slot]')?.dataset.slot;
+    return n === undefined ? null : Number(n);
+  };
+  let start: number | null = null;
+  let dragged = false;
+  sign.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    start = slotAt(e);
+    dragged = false;
+    if (start !== null) sign.setPointerCapture(e.pointerId);
+  });
+  sign.addEventListener('pointermove', (e) => {
+    if (start === null || mode !== 'calc' || !e.isPrimary) return;
+    const now = slotAt(e);
+    if (now === null || rowOf(now) !== rowOf(start) || (now === start && !dragged)) return;
+    dragged = true;
+    mark(start, now);
+    renderSign();
+  });
+  sign.addEventListener('pointerup', (e) => {
+    if (start === null || !e.isPrimary) return;
+    const from = start;
+    start = null;
+    if (dragged) renderInput();
+    else if (slotAt(e) === from) tapSlot(from);
+  });
+  sign.addEventListener('pointercancel', () => { start = null; });
+}
+
+function setMode(m: typeof mode): void {
+  mode = m;
+  range = null;
+  solving = '';
+  save();
+}
 
 /** Was vor dem Wechsel stand, solange danach nichts geändert wurde. So gehen Variablen beim Hin und Zurück nicht verloren. */
 let kept: Partial<Record<SystemId, Coord>> = {};
@@ -193,21 +313,24 @@ let switched: Coord | null = null;
 
 function setSystem(sys: SystemId): void {
   if (coord !== switched) kept = {};
-  const list = points(coord);
-  const next = kept[sys] ?? (list.length ? fromLatLon(sys, list[Math.floor(list.length / 2)]) : null);
+  const { list } = possible();
+  // Fehlen noch Werte, gibt es keine Punkte: dann gilt die Basis.
+  const at = list[Math.floor(list.length / 2)] ?? setup.base;
+  const next = kept[sys] ?? (at ? fromLatLon(sys, at) : null);
   if (!next) {
-    toast(list.length === 0 ? 'Zuerst die Koordinate korrigieren, so gibt es keinen gültigen Punkt'
+    toast(!at ? 'Zuerst die Koordinate korrigieren, so gibt es keinen gültigen Punkt'
       : `${SYSTEMS[sys].name} gilt an diesem Ort nicht`);
     renderSign();
     return;
   }
   const before = coord;
-  const lost = usedVars(before.slots).length > 0 && !kept[sys];
+  const lost = usedVars(before).length > 0 && !kept[sys];
   kept[before.sys] = before;
   switched = next;
   slot = SYSTEMS[sys].first;
+  range = null;
   if (lost) {
-    replace(next, `Variablen gelten nur in ${SYSTEMS[before.sys].name}. Hier steht jetzt ein Punkt aus der Mitte, setze die offenen Stellen neu.`);
+    replace(next, `Variablen gelten nur in ${SYSTEMS[before.sys].name}. Hier steht jetzt ${list.length ? 'ein Punkt aus der Mitte' : 'die Basis'}, setze die offenen Stellen neu.`);
     return;
   }
   update(next);
@@ -215,58 +338,132 @@ function setSystem(sys: SystemId): void {
   renderInput();
 }
 
-function change(i: number, text: string): boolean {
-  const next = setSlot(coord, i, text);
-  if (!next) {
-    toast(compile(text) ? `Höchstens ${MAX_VARS} verschiedene Variablen` : 'Diese Rechnung kann ich nicht lesen');
-    return false;
-  }
-  update(next);
-  return true;
+/** Solange nichts offen ist, tippt man die Basis ein: Sie läuft mit. */
+function followBase(next: Coord): Setup {
+  const now = points(coord)[0], then = points(next)[0];
+  const follows = usedVars(coord).length + usedVars(next).length === 0 && now && then && setup.base && distance(now, setup.base) < 2;
+  return follows ? { ...setup, base: { lat: then.lat, lon: then.lon } } : setup;
+}
+
+function renderMode(): void {
+  const b = (m: typeof mode, text: string) => {
+    const e = button(text, () => { setMode(m); renderInput(); });
+    e.setAttribute('role', 'radio');
+    e.setAttribute('aria-checked', String(mode === m));
+    return e;
+  };
+  $('mode').replaceChildren(b('vars', 'Variablen'), b('calc', 'Rechnung'));
+}
+
+function textInput(id: string, label: string, value: string): HTMLInputElement {
+  const input = make('input') as HTMLInputElement;
+  input.id = id;
+  input.autocomplete = 'off';
+  input.autocapitalize = 'characters';
+  input.setAttribute('aria-label', label);
+  input.value = value;
+  return input;
 }
 
 function renderEditor(): void {
+  if (mode === 'calc') { renderCalcEditor(); return; }
+  if (blockAt(coord, slot)) slot = coord.slots.findIndex((_, i) => !blockAt(coord, i));
+  if (slot < 0) { $('editor').replaceChildren(make('p', 'Alle Stellen gehören zu Rechnungen.', 'hint')); return; }
   const now = coord.slots[slot];
+  const isVar = !/\d/.test(now);
   const keys = make('div', '', 'keys');
   for (let d = 0; d <= maxDigit(coord, slot); d++) {
     const b = button(String(d), () => {
-      if (!change(slot, String(d))) return;
-      if (slot < coord.slots.length - 1) slot++; // zügig durchtippen
+      const next = setSlot(coord, slot, String(d))!;
+      update(next, '', marks, followBase(next));
+      // zügig durchtippen
+      const free = coord.slots.findIndex((_, i) => i > slot && !blockAt(coord, i));
+      if (free > 0) slot = free;
       renderInput();
     });
     b.setAttribute('aria-pressed', String(now === String(d)));
     keys.append(b);
   }
-  const used = usedVars(coord.slots);
-  const row = make('div', '', 'choice');
-  const names = used.length < MAX_VARS ? [...used, freeLetter(coord)] : used;
-  for (const n of names) {
-    const b = button(used.includes(n) ? n : `Offen (${n})`, () => { if (change(slot, n)) renderInput(); });
-    b.setAttribute('aria-pressed', String(now === n));
-    if (used.includes(n)) b.setAttribute('aria-label', `Variable ${n}`);
-    row.append(b);
+  const form = make('form', '', 'varrow') as HTMLFormElement;
+  const label = make('label', 'Variable') as HTMLLabelElement;
+  label.htmlFor = 'letter';
+  const input = textInput('letter', 'Buchstabe der Variable', isVar ? now : freeLetter(coord));
+  input.maxLength = 1;
+  input.addEventListener('focus', () => input.select());
+  const ok = make('button', 'Speichern', 'primary') as HTMLButtonElement;
+  const hint = make('p', '', 'hint');
+  const check = () => {
+    const n = input.value.toUpperCase();
+    ok.disabled = n === now;
+    ok.textContent = n === now ? 'Gespeichert' : 'Speichern';
+    hint.textContent = n !== now && usedVars(coord).includes(n) ? `${n} gibt es schon. Alle Stellen mit ${n} haben dieselbe Ziffer.` : '';
+  };
+  input.addEventListener('input', check);
+  form.append(label, input, ok);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!/^[A-Z]$/i.test(input.value)) { toast('Bitte einen Buchstaben von A bis Z eintragen'); return; }
+    update(setSlot(coord, slot, input.value)!);
+    renderInput();
+  });
+  check();
+  $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, form, hint);
+}
+
+function renderCalcEditor(): void {
+  const editor = $('editor');
+  if (!range) {
+    editor.replaceChildren(make('p', 'Markiere oben die Stellen, die zu einer Rechnung gehören: die erste und die letzte antippen oder darüberziehen.', 'lead'));
+    return;
   }
-  const calc = button('Rechnung', () => { more.hidden = false; input.focus(); });
-  calc.setAttribute('aria-pressed', String(now.length > 1));
-  row.append(calc);
+  const { from, to } = range;
+  const len = to - from + 1;
+  const inner = coord.blocks.filter((b) => b.at >= from && b.at <= to);
+  const same = inner.find((b) => b.at === from && b.len === len);
   const form = make('form', '', 'calcrow') as HTMLFormElement;
-  const input = make('input') as HTMLInputElement;
-  input.id = 'calc';
-  input.placeholder = 'Rechnung, z. B. A+3';
-  input.autocomplete = 'off';
-  input.autocapitalize = 'characters';
-  input.setAttribute('aria-label', 'Rechnung für diese Stelle');
-  input.value = now.length > 1 ? now : '';
-  const ok = make('button', 'Setzen') as HTMLButtonElement;
+  const input = textInput('calc', `Rechnung für ${blockName(from, len)}`, (same ?? inner[0])?.text ?? '');
+  input.placeholder = 'Rechnung, z. B. A*B+12';
+  const ok = make('button', 'Speichern', 'primary');
   form.append(input, ok);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (input.value.trim() && change(slot, input.value)) renderInput();
+    const f = compile(input.value);
+    if (!f) { toast('Diese Rechnung kann ich nicht lesen. Beispiel: (A+B)*3, mit Malzeichen zwischen den Buchstaben.'); return; }
+    const next = setBlock(coord, from, to, input.value);
+    if (!next) { toast(`${f.run({})} passt nicht in ${len === 1 ? 'diese Stelle' : `diese ${len} Stellen`}`); return; }
+    update(next);
+    range = null;
+    renderInput();
   });
-  const more = make('div');
-  more.hidden = now.length === 1;
-  more.append(form, make('p', 'Bekannte Werte als Zahl einsetzen, nur die fehlende Variable als Buchstabe.', 'hint'));
-  $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, row, more);
+  const signs = make('div', '', 'keys signs');
+  for (const [show, put] of [['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['(', '('], [')', ')']]) {
+    const b = button(show, () => { input.focus(); input.setRangeText(put, input.selectionStart!, input.selectionEnd!, 'end'); });
+    b.addEventListener('pointerdown', (e) => e.preventDefault()); // die Tastatur soll offen bleiben
+    signs.append(b);
+  }
+  const row = make('div', '', 'choice');
+  if (same) row.append(button('Rechnung entfernen', () => { update(dropBlock(coord, same)); range = null; renderInput(); }));
+  row.append(button('Abbrechen', () => { range = null; renderInput(); }));
+  editor.replaceChildren(make('h2', blockName(from, len)), form, signs,
+    make('p', len === 1 ? 'Das Ergebnis muss eine einzelne Ziffer sein.'
+      : `Das Ergebnis füllt ${len} Stellen. Ist es kürzer, kommen vorne Nullen dazu: 7 wird ${'7'.padStart(len, '0')}.`, 'hint'), row);
+}
+
+/** Alle Rechnungen und was im Umkreis noch herauskommen kann. */
+function renderCalcs(): void {
+  const box = $('calcs');
+  box.replaceChildren();
+  if (mode !== 'calc' || coord.blocks.length === 0) return;
+  box.append(make('h2', 'Rechnungen'));
+  const ring = circle();
+  for (const b of [...coord.blocks].sort((x, y) => x.at - y.at)) {
+    const e = button('', () => { range = { from: b.at, to: b.at + b.len - 1 }; renderInput(); $('sign').scrollIntoView(); }, 'calcitem');
+    e.append(make('span', blockName(b.at, b.len)), make('b', b.text));
+    const r = ring && blockRange(coord, b, ring);
+    const pad = (n: number) => String(n).padStart(b.len, '0');
+    if (r) e.append(make('span', r === 'none' ? 'Im Umkreis ist kein Ergebnis möglich' : `Im Umkreis: Ergebnis ${pad(r[0])} bis ${pad(r[1])}`, 'inring'));
+    box.append(e);
+  }
 }
 
 /** Ziffer antippen: Die Variable verschwindet und ihr Wert steht fest in der Koordinate. */
@@ -282,37 +479,136 @@ function solveRow(n: string, all: number[]): HTMLElement[] {
   return [head, keys];
 }
 
+function digitVar(n: string): HTMLElement[] {
+  const all = choices(coord, n);
+  const set = (v: number[], tag = '') => update({ ...coord, vars: { ...coord.vars, [n]: v } }, tag);
+  const fresh = () => { renderCalcs(); renderShow(); };
+  const head = make('div', '', 'varhead');
+  const text = make('span', summary(coord.vars[n]), 'range');
+  head.append(make('h2', `Variable ${n}`), text,
+    button('Alle', () => { set(all); renderVars(); fresh(); }),
+    button('Keine', () => { set([]); renderVars(); fresh(); }));
+  if (solving === n) return solveRow(n, all);
+  const s = button('Lösung', () => { solving = n; renderVars(); });
+  s.setAttribute('aria-label', `Lösung für ${n} einsetzen`);
+  head.append(s);
+  return [head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); text.textContent = summary(v); fresh(); })];
+}
+
+function calcVar(n: string): HTMLElement[] {
+  const head = make('div', '', 'varhead');
+  head.append(make('h2', `Variable ${n}`), make('span', coord.vars[n].length ? summary(coord.vars[n]) : 'noch keine Werte', 'range'));
+  const set = (v: number[]) => {
+    update({ ...coord, vars: { ...coord.vars, [n]: v } });
+    renderInput();
+    document.getElementById(`value-${n}`)?.focus(); // gleich den nächsten Wert eintragen
+  };
+  const out = [head, valueList(n, coord.vars[n], set, toast)];
+  const ring = circle();
+  // Nur als Hilfe, solange nichts eingetragen ist: eigene Werte soll ein Tipp nicht überschreiben.
+  const fits = ring && coord.vars[n].length === 0 && varRange(coord, n, ring);
+  if (fits) {
+    const row = make('div', '', 'fits');
+    const span = summary(fits);
+    row.append(make('span', fits.length === 0 ? 'Im Umkreis ist kein Wert möglich'
+      : `Im Umkreis möglich: ${/Werte/.test(span) ? `${span} von ${fits[0]} bis ${fits[fits.length - 1]}` : span}`));
+    if (fits.length > 0 && fits.length <= 500) {
+      const b = button('Übernehmen', () => { update({ ...coord, vars: { ...coord.vars, [n]: fits } }); renderInput(); });
+      b.setAttribute('aria-label', `Mögliche Werte für ${n} übernehmen`);
+      row.append(b);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
 function renderVars(): void {
   const box = $('vars');
   box.replaceChildren();
-  for (const n of usedVars(coord.slots)) {
-    const all = choices(coord, n);
-    const set = (v: number[], tag = '') => update({ ...coord, vars: { ...coord.vars, [n]: v } }, tag);
-    const head = make('div', '', 'varhead');
-    const range = make('span', summary(coord.vars[n]), 'range');
-    head.append(make('h2', `Variable ${n}`), range,
-      button('Alle', () => { set(all); renderVars(); renderShow(); }),
-      button('Keine', () => { set([]); renderVars(); renderShow(); }));
-    if (solving === n) { box.append(...solveRow(n, all)); continue; }
-    const s = button('Lösung', () => { solving = n; renderVars(); });
-    s.setAttribute('aria-label', `Lösung für ${n} einsetzen`);
-    head.append(s);
-    box.append(head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); range.textContent = summary(v); renderShow(); }));
+  const inCalc = new Set(coord.blocks.flatMap((b) => compile(b.text)!.vars));
+  const names = usedVars(coord).filter((n) => (mode === 'calc' ? inCalc.has(n) : isDigitVar(coord, n)));
+  if (names.length === 0) return;
+  if (mode === 'vars') {
+    const link = button(allVars ? 'Variablen ausblenden' : `Alle Variablen einblenden (${names.length})`, () => { allVars = !allVars; solving = ''; renderVars(); }, 'link');
+    link.setAttribute('aria-expanded', String(allVars));
+    box.append(link);
+    if (!allVars) return;
   }
-  if (box.childElementCount) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'));
+  for (const n of names) box.append(...(isDigitVar(coord, n) ? digitVar(n) : calcVar(n)));
+  if (names.some((n) => isDigitVar(coord, n))) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'));
 }
 
+// ---------- Umkreis ----------
+
+function setAround(next: Partial<Setup>, tag = ''): void {
+  update(coord, tag, marks, { ...setup, ...next });
+}
+
+function renderLimit(): void {
+  const pick = make('div', '', 'switch');
+  pick.setAttribute('role', 'radiogroup');
+  pick.setAttribute('aria-label', 'Umkreis');
+  const option = (a: Setup['around'], text: string, go: (b: HTMLButtonElement) => void) => {
+    const b = button('', () => go(b));
+    b.append(make('span', text));
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(setup.around === a));
+    return b;
+  };
+  pick.append(
+    option('off', 'Aus', () => { setAround({ around: 'off' }); renderInput(); }),
+    option('base', 'Um Basis', () => { setAround({ around: 'base' }); renderInput(); if (!setup.base) openBase(); }),
+    option('me', 'Um Standort', (b) => withLocation(b, (f) => { setAround({ around: 'me', me: { lat: f.lat, lon: f.lon } }); renderInput(); })));
+  const parts: HTMLElement[] = [make('h2', 'Umkreis'), pick];
+  if (setup.around !== 'off') {
+    const size = textInput('size', 'Abstand', String(setup.size || '').replace('.', ','));
+    size.inputMode = 'decimal';
+    size.addEventListener('input', () => {
+      const v = Number(size.value.replace(',', '.'));
+      setAround({ size: v > 0 && v <= 20000 ? v : 0 }, 'size');
+      fresh();
+    });
+    const unit = make('select') as HTMLSelectElement;
+    unit.setAttribute('aria-label', 'Einheit');
+    unit.append(new Option('m', 'm'), new Option('km', 'km'));
+    unit.value = setup.unit;
+    unit.addEventListener('change', () => { setAround({ unit: unit.value as Setup['unit'] }); fresh(); });
+    const fresh = () => { renderSign(); renderCalcs(); renderVars(); renderShow(); };
+    const label = make('label', 'Höchstens') as HTMLLabelElement;
+    label.htmlFor = 'size';
+    const row = make('div', '', 'sizerow');
+    row.append(label, size, unit);
+    const at = setup.around === 'base' ? setup.base : setup.me;
+    const place = make('div', '', 'fits');
+    place.append(make('span', `${setup.around === 'base' ? 'Basis' : 'Standort'}: ${at ? inText(at) : 'noch nicht gesetzt'}`));
+    if (setup.around === 'base') place.append(button('Ändern', openBase));
+    parts.push(row, place, make('p', '', 'hint count'));
+  }
+  $('limit').replaceChildren(...parts);
+}
+
+const inText = (p: LatLon): string => { const c = inSystem(p); return format(c, c.slots, p.lat).join(' '); };
+
 function renderShow(): void {
-  const n = points(coord).length;
+  const { list, inside: near, total, problem } = possible();
   const b = $<HTMLButtonElement>('show');
-  b.disabled = n === 0;
-  b.textContent = n === 0 ? 'Keine gültigen Punkte' : n === 1 ? '1 Punkt zeigen' : `${n} Punkte zeigen`;
+  const empty = usedVars(coord).filter((n) => coord.vars[n].length === 0);
+  b.disabled = problem !== '';
+  b.textContent = problem === 'values' ? (empty.length > 3 ? 'Es fehlen noch Werte' : `Werte für ${empty.join(', ')} fehlen`)
+    : problem === 'many' ? (near > MAX_SHOWN ? `${near} Punkte sind zu viele` : 'Zu viele Möglichkeiten')
+      : problem === 'limit' ? 'Kein Punkt im Umkreis' : problem === 'invalid' ? 'Keine gültigen Punkte'
+        : list.length === 1 ? '1 Punkt zeigen' : `${list.length} Punkte zeigen`;
+  const count = document.querySelector('#limit .count');
+  if (count) count.textContent = !circle() ? 'Abstand eintragen, damit der Umkreis gilt.' : total ? `${near} von ${total} Punkten liegen im Umkreis.` : '';
 }
 
 function renderInput(): void {
+  renderMode();
+  renderEditor(); // kann die gewählte Stelle verschieben
   renderSign();
-  renderEditor();
+  renderCalcs();
   renderVars();
+  renderLimit();
   renderShow();
 }
 
@@ -342,19 +638,25 @@ async function withLocation(b: HTMLButtonElement, done: (f: Fix) => void): Promi
   b.disabled = false;
 }
 
-$('reset').addEventListener('click', () => { slot = SYSTEMS[coord.sys].first; replace(fromLatLon(coord.sys, START)!, 'Eingabe zurückgesetzt', {}); });
+$('reset').addEventListener('click', () => { slot = SYSTEMS[coord.sys].first; allVars = false; replace(fromLatLon(coord.sys, START) ?? fromLatLon('gmm', START)!, 'Eingabe zurückgesetzt', {}, { ...setup, base: START, around: 'off' }); });
 
 /** Im gewählten System, ausserhalb seines Gebiets in GMM. */
 const inSystem = (p: LatLon): Coord => fromLatLon(coord.sys, p) ?? fromLatLon('gmm', p)!;
 
 $('locate').addEventListener('click', () => withLocation($('locate'), (f) =>
-  replace(inSystem(f), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`)));
+  replace(inSystem(f), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`, marks, { ...setup, base: { lat: f.lat, lon: f.lon } })));
 
 // ---------- Einfügen ----------
 
 const box = $<HTMLDialogElement>('pastebox');
 const area = $<HTMLTextAreaElement>('pastetext');
-function openPaste(text: string): void {
+let forBase = false;
+/** Die Basis für den Umkreis ändern, die Eingabe bleibt. */
+const openBase = (): void => openPaste(setup.base ? inText(setup.base) : '', true);
+function openPaste(text: string, base = false): void {
+  forBase = base;
+  $('pastelabel').textContent = base ? 'Basis für den Umkreis' : 'Koordinate einfügen oder eintippen';
+  $('pastehint').hidden = base;
   $('pasteerror').textContent = '';
   area.value = text;
   box.showModal();
@@ -364,15 +666,21 @@ $('paste').addEventListener('click', () => openPaste(''));
 $('pasteok').addEventListener('click', () => {
   const c = parse(area.value);
   if (!c) {
-    $('pasteerror').textContent = `Das kann ich nicht als Koordinate lesen. Beispiel: N 47° 12.3A5 E 008° 32.123, höchstens ${MAX_VARS} Variablen.`;
+    $('pasteerror').textContent = `Das kann ich nicht als Koordinate lesen. Beispiel: N 47° 12.3A5 E 008° 32.123`;
     return;
   }
+  const at = usedVars(c).length === 0 ? { lat: points(c)[0].lat, lon: points(c)[0].lon } : null;
+  if (forBase && !at) { $('pasteerror').textContent = 'Die Basis braucht eine ganze Koordinate ohne Variablen.'; return; }
   box.close();
+  if (forBase) { setAround({ base: at }); renderInput(); return; }
   // Mit Variablen zählt das System, in dem sie geschrieben sind.
-  const open = usedVars(c.slots).length > 0;
+  const open = usedVars(c).length > 0;
   const next = open || c.sys === coord.sys ? c : inSystem(points(c)[0]);
   if (next.sys !== coord.sys) slot = SYSTEMS[next.sys].first;
-  replace(next, next.sys === coord.sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`);
+  // Wer Variablen einfügt, will sie sehen. Die Basis bleibt dann, meist ist es das Listing von vorher.
+  allVars = open;
+  if (c.blocks.length) setMode('calc');
+  replace(next, next.sys === coord.sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`, marks, at ? { ...setup, base: at } : setup);
 });
 
 // ---------- Karte ----------
@@ -386,6 +694,8 @@ const here = L.layerGroup();
 let found: Point[] = [];
 let chosen: Point | null = null;
 let openVar = '';
+/** Werte beim Öffnen der Karte: Abgewählte bleiben so zum Wiederwählen da. */
+let offered: Record<string, number[]> = {};
 
 // ---------- Bewertung ----------
 
@@ -514,6 +824,8 @@ function drawDots(): void {
 
 function drawHere(): void {
   here.clearLayers();
+  const ring = circle();
+  if (ring) L.circle([ring.at.lat, ring.at.lon], { radius: ring.radius, color: '#0f4a34', weight: 2.5, dashArray: '8 6', fill: false, interactive: false }).addTo(here);
   if (!fix) return;
   L.circle([fix.lat, fix.lon], { radius: fix.accuracy, color: '#0a58ca', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(here);
   L.circleMarker([fix.lat, fix.lon], { radius: 7, color: '#fff', weight: 3, fillColor: '#0a58ca', fillOpacity: 1, interactive: false }).addTo(here);
@@ -541,7 +853,8 @@ function retry(): HTMLElement {
 
 /** Zeile unter der Anzahl: Legende mit Anzahl je Farbe oder der Stand der Abfrage. */
 function rateInfo(): HTMLElement[] {
-  if (found.length === 0) return [make('span', 'Mit diesen Ziffern gibt es keinen Punkt')];
+  if (found.length === 0) return [make('span', possible().problem === 'many' ? 'Zu viele Punkte zum Zeigen, weniger Werte wählen'
+    : possible().problem === 'limit' ? 'Mit diesen Werten liegt kein Punkt im Umkreis' : 'Mit diesen Werten gibt es keinen Punkt')];
   if (rateState === 'busy') return [make('span', 'Wege und Gelände laden …')];
   if (rateState === 'failed') return [retry()];
   if (rateState === 'far') return [make('span', fix ? 'Zu weit verstreut für eine Bewertung' : 'Weit verstreut: Standort-Knopf antippen, dann bewerte ich die nächsten')];
@@ -595,7 +908,7 @@ function fillDetail(): void {
   else if (mark !== 'fits' && rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
   else if (mark !== 'fits' && rateState === 'failed') d.append(retry());
   else if (r && r.level !== 'none') d.append(why(r));
-  if (usedVars(coord.slots).length === 0) return;
+  if (usedVars(coord).length === 0) return;
   const point = chosen;
   const row = make('div', '', 'marks');
   for (const [m, text] of [['fits', 'Passt'], ['searched', 'Abgesucht'], ['hidden', 'Ausblenden']] as [Mark, string][]) {
@@ -606,20 +919,22 @@ function fillDetail(): void {
   d.append(row);
   const { digits } = chosen;
   d.prepend(button('Lösung', () => {
-    replace({ ...coord, slots: digits.map(String), vars: {} }, 'Lösung übernommen, Variablen entfernt');
+    replace({ ...coord, slots: digits.map(String), blocks: [], vars: {} }, 'Lösung übernommen, Variablen entfernt');
   }, 'take'));
 }
 
-const summary = (v: number[]): string => {
-  if (v.length === 0) return 'keine';
-  const run = v.length > 2 && v[v.length - 1] - v[0] === v.length - 1;
-  return run ? `${v[0]} bis ${v[v.length - 1]}` : v.length > 4 ? `${v.length} Ziffern` : v.join(', ');
-};
+/** Was die Karte für eine Variable zur Wahl stellt. */
+const offer = (n: string): number[] => (isDigitVar(coord, n) ? choices(coord, n)
+  : [...new Set([...(offered[n] ?? []), ...coord.vars[n]])].sort((a, b) => a - b));
 
 function renderChips(): void {
   const list = [button('Eingabe', () => history.back())];
-  for (const n of usedVars(coord.slots)) {
-    const b = button(`${n}: ${summary(coord.vars[n])}`, () => { openVar = openVar === n ? '' : n; renderBar(); });
+  for (const n of usedVars(coord)) {
+    const b = button(`${n}: ${summary(coord.vars[n])}`, () => {
+      if (offer(n).join('').length > 24) { history.back(); return; } // zu lang für die Leiste, in der Eingabe ändern
+      openVar = openVar === n ? '' : n;
+      renderBar();
+    });
     b.setAttribute('aria-expanded', String(openVar === n));
     list.push(b);
   }
@@ -630,7 +945,7 @@ function renderBar(): void {
   renderDetail();
   renderChips();
   $('barstrip').replaceChildren(...(openVar
-    ? [strip(choices(coord, openVar), coord.vars[openVar], `Mögliche Ziffern für ${openVar}`, (v) => {
+    ? [strip(offer(openVar), coord.vars[openVar], `Mögliche Werte für ${openVar}`, (v) => {
       update({ ...coord, vars: { ...coord.vars, [openVar]: v } }, openVar);
       refresh();
     })] : []));
@@ -640,9 +955,10 @@ function renderBar(): void {
 /** Punkte neu rechnen, der gewählte bleibt gewählt, solange es ihn noch gibt. */
 function refresh(): void {
   const key = chosen && keyOf(chosen);
-  found = points(coord);
+  found = possible().list;
   chosen = found.find((p) => keyOf(p) === key) ?? (found.length === 1 ? found[0] : null);
   startRating(600);
+  drawHere();
   drawDots();
   renderDetail();
   renderChips();
@@ -677,6 +993,7 @@ function showMap(): void {
   }
   chosen = null;
   openVar = '';
+  offered = coord.vars;
   ratings.clear();
   refresh();
   startRating();
