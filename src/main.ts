@@ -5,17 +5,18 @@ import '@fontsource/barlow/latin-600.css';
 import '@fontsource/barlow/latin-700.css';
 import './style.css';
 import {
-  blockAt, choices, combos, commonGmm, distance, dropBlock, format, formatDistance, freeLetter, fromLatLon, isDigitVar, layout,
-  MAX_COMBOS, maxDigit, parse, points, restore, setBlock, setSlot, slotName, solve, usedVars, type Block, type Coord, type Point,
+  blockAt, choices, combos, commonGmm, distance, dropBlock, format, formatDistance, freeLetter, fromLatLon, fromTyped, isDigitVar, layout,
+  MAX_COMBOS, maxDigit, near, parse, points, restore, setBlock, setSlot, slotName, solve, usedVars, type Block, type Coord, type Point,
 } from './coords';
 import { compile } from './formula';
 import { LAYERS, tileLayer } from './layers';
-import { blockRange, inside, varRange, type Circle } from './limit';
+import { blockRange, inside, outside, varRange, type Circle } from './limit';
 import { boxOf, groups, load as loadFeatures } from './overpass';
 import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './rate';
+import { dropSave, findSave, putSave, saves } from './saves';
 import { COLOR, icon, shape } from './shape';
 import { strip } from './strip';
-import { SYSTEM_IDS, SYSTEMS, type LatLon, type SystemId } from './systems';
+import { SYSTEM_IDS, SYSTEMS, type Frame, type LatLon, type SystemId } from './systems';
 import { biotope, steepness } from './terrain';
 import { summary, valueList } from './values';
 
@@ -50,7 +51,10 @@ let marks: Record<string, Mark> = {};
 /** Variable, für die gerade die Lösung gewählt wird. */
 let solving = '';
 /** Einzelne Stellen ausprobieren oder Rechnungen hinterlegen. */
-let mode: 'vars' | 'calc' = 'vars';
+type Mode = 'vars' | 'calc';
+let mode: Mode = 'vars';
+/** Name, unter dem der Stand gespeichert ist. */
+let name = '';
 let allVars = false;
 /** Für eine Rechnung markierte Stellen. */
 let range: { from: number; to: number } | null = null;
@@ -59,54 +63,76 @@ let range: { from: number; to: number } | null = null;
 interface Setup { base: LatLon | null; around: 'off' | 'base' | 'me'; me: LatLon | null; size: number; unit: 'm' | 'km' }
 let setup: Setup = { base: START, around: 'off', me: null, size: 3, unit: 'km' };
 
+/** Bei Rechnungen gibt es den Umkreis vorerst nicht. */
 function circle(): Circle | null {
+  if (mode === 'calc') return null;
   const at = setup.around === 'base' ? setup.base : setup.around === 'me' ? setup.me : null;
   return at && setup.size > 0 ? { at, radius: setup.size * (setup.unit === 'km' ? 1000 : 1) } : null;
 }
 
 /** So viele Punkte zeigt die Karte höchstens. */
 const MAX_SHOWN = 1000;
-type Problem = '' | 'values' | 'many' | 'limit' | 'invalid';
-let last: { coord: Coord; setup: Setup; out: { list: Point[]; total: number; inside: number; problem: Problem } } | null = null;
+type Problem = '' | 'calc' | 'values' | 'many' | 'limit' | 'invalid';
+let last: { coord: Coord; setup: Setup; mode: Mode; out: { list: Point[]; total: number; inside: number; problem: Problem } } | null = null;
 
 /** Die möglichen Punkte nach Werten und Umkreis, oder warum es keine zu zeigen gibt. */
 function possible() {
-  if (last?.coord === coord && last.setup === setup) return last.out;
+  if (last?.coord === coord && last.setup === setup && last.mode === mode) return last.out;
   const ring = circle();
   const all = points(coord);
   const list = ring ? all.filter((p) => inside(ring, p)) : all;
-  const problem: Problem = combos(coord) === 0 ? 'values' : combos(coord) > MAX_COMBOS || list.length > MAX_SHOWN ? 'many'
+  const problem: Problem = coord.blocks.some((b) => b.text === '') ? 'calc' : combos(coord) === 0 ? 'values' : combos(coord) > MAX_COMBOS || list.length > MAX_SHOWN ? 'many'
     : all.length === 0 ? 'invalid' : list.length === 0 ? 'limit' : '';
-  last = { coord, setup, out: { list: problem ? [] : list, total: all.length, inside: list.length, problem } };
+  last = { coord, setup, mode, out: { list: problem ? [] : list, total: all.length, inside: list.length, problem } };
   return last.out;
+}
+
+/** Alles, was es zum Weitermachen braucht. Auch ein Schritt zurück stellt genau das wieder her. */
+interface State { coord: Coord; marks: Record<string, Mark>; setup: Setup; mode: Mode; name: string }
+const state = (): State => ({ coord, marks, setup, mode, name });
+function setState(s: State): void {
+  ({ coord, marks, setup, mode, name } = s);
+  slot = SYSTEMS[coord.sys].first;
+  solving = '';
+  range = null;
+}
+
+/** Gespeichertes prüfen, auch aus früheren Fassungen. null, wenn es unbrauchbar ist. */
+function readState(raw: unknown): State | null {
+  const s = raw as Partial<State> | null;
+  const c = s?.coord && restore(s.coord);
+  if (!s || !c) return null;
+  const only = usedVars(c).length + c.blocks.length === 0 ? points(c)[0] : null;
+  const out: State = {
+    coord: c, marks: {}, mode: s.mode === 'calc' ? 'calc' : 'vars', name: typeof s.name === 'string' ? s.name : '',
+    setup: { around: 'off', me: null, size: 3, unit: 'km', base: only ? { lat: only.lat, lon: only.lon } : null, ...s.setup },
+  };
+  for (const [k, v] of Object.entries(s.marks ?? {})) {
+    if (v !== 'fits' && v !== 'searched' && v !== 'hidden') continue;
+    const old = /^([NS])([EW])(\d{15})$/.exec(k); // frühere Schlüssel: GMM-Ziffern
+    const p = old && points({ sys: 'gmm', zone: 0, ns: old[1] as 'N', ew: old[2] as 'E', slots: [...old[3]], blocks: [], vars: {} })[0];
+    out.marks[p ? keyOf(p) : k] = v;
+  }
+  return out;
 }
 
 function load(): void {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? 'null');
-    if (!s) return;
-    const c = restore(s.coord);
-    if (c) coord = c;
-    slot = SYSTEMS[coord.sys].first;
-    if (s.mode === 'calc') mode = 'calc';
-    const only = usedVars(coord).length === 0 ? points(coord)[0] : null;
-    setup = { ...setup, base: only ? { lat: only.lat, lon: only.lon } : null, ...s.setup };
-    if (LAYERS[s.layer]) layer = s.layer;
-    for (const [k, v] of Object.entries(s.marks ?? {})) {
-      if (v !== 'fits' && v !== 'searched' && v !== 'hidden') continue;
-      const old = /^([NS])([EW])(\d{15})$/.exec(k); // frühere Schlüssel: GMM-Ziffern
-      const p = old && points({ sys: 'gmm', zone: 0, ns: old[1] as 'N', ew: old[2] as 'E', slots: [...old[3]], blocks: [], vars: {} })[0];
-      marks[p ? keyOf(p) : k] = v;
-    }
+    const old = readState(s);
+    if (old) setState(old);
+    if (LAYERS[s?.layer]) layer = s.layer;
   } catch { /* ohne Speicher starten */ }
 }
 function save(): void {
-  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks, mode, setup })); } catch { /* privat surfen */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ ...state(), layer })); } catch { /* privat surfen */ }
 }
 
 let toastTimer = 0;
+const toastBox = $('toast'); // wandert in offene Dialoge, darum hier festgehalten
 function toast(text: string): void {
-  const t = $('toast');
+  const t = toastBox;
+  ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(t); // ein offener Dialog liegt über allem
   t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
@@ -115,20 +141,18 @@ function toast(text: string): void {
 
 // ---------- Ändern und rückgängig machen ----------
 
-const past: { coord: Coord; marks: Record<string, Mark>; setup: Setup }[] = [];
+const past: State[] = [];
 let lastTag = '';
 let lastTime = 0;
 
 /** Jede Änderung läuft hier durch. Gleiche tags kurz nacheinander (ein Ziehen) sind ein Schritt. */
-function update(next: Coord, tag = '', nextMarks = marks, nextSetup = setup): void {
+function update(next: Coord, tag = '', more: Partial<State> = {}): void {
   const now = Date.now();
-  if (!tag || tag !== lastTag || now - lastTime > 800) past.push({ coord, marks, setup });
+  if (!tag || tag !== lastTag || now - lastTime > 800) past.push(state());
   if (past.length > 50) past.shift();
   lastTag = tag;
   lastTime = now;
-  coord = next;
-  marks = nextMarks;
-  setup = nextSetup;
+  ({ coord, marks, setup, mode, name } = { ...state(), ...more, coord: next });
   save();
   closeConfirm();
   paintUndo();
@@ -138,9 +162,7 @@ function undo(): void {
   const old = past.pop();
   if (!old) return;
   lastTag = '';
-  ({ coord, marks, setup } = old);
-  solving = '';
-  range = null;
+  setState(old);
   save();
   closeConfirm();
   paintUndo();
@@ -165,8 +187,8 @@ function confirmChange(text: string): void {
 }
 
 /** Ersetzt die ganze Koordinate und fragt nach. */
-function replace(next: Coord, message: string, nextMarks = marks, nextSetup = setup): void {
-  update(next, '', nextMarks, nextSetup);
+function replace(next: Coord, message: string, more: Partial<State> = {}): void {
+  update(next, '', more);
   solving = '';
   range = null;
   renderView();
@@ -182,52 +204,72 @@ function renderView(): void {
 
 // ---------- Eingabe ----------
 
+/** Baut beide Zeilen auf. Alle Stellen sind gleich breit, darum stehen sie links untereinander. */
+function drawRows(c: Coord, lat: number, into: [HTMLElement, HTMLElement], make1: { cell: (i: number) => HTMLElement; turn: (flipped: Partial<Coord>) => void; zone: (text: string) => HTMLElement }): void {
+  const { rows } = SYSTEMS[c.sys];
+  const wide = (e: HTMLElement, units: number) => { e.style.setProperty('--u', String(units)); return e; };
+  const hemi = (text: string, flipped: Partial<Coord>) => {
+    const b = button(text, () => make1.turn(flipped), 'hemi');
+    b.setAttribute('aria-label', `Himmelsrichtung ${text}, antippen zum Wechseln`);
+    return b;
+  };
+  let most = 0;
+  for (const row of [0, 1] as const) {
+    let sum = 0;
+    let covered: { b: Block; e: HTMLElement; units: number } | null = null; // ein Knopf für die ganze Rechnung, auch über den Punkt hinweg
+    const parts = layout(c, row, lat).flatMap((x, i): HTMLElement[] => {
+      if (x === ' ') return []; // den Abstand macht die Breite der Zeichen
+      const kind = rows[row][i];
+      const units = typeof x === 'number' ? 1 : kind === 'z' ? 1.8 : /[neEN]/.test(kind) ? 1.1 : /\d/.test(x) ? 0.7 : 0.45;
+      sum += units;
+      if (covered && typeof x !== 'number') { covered.units += units; wide(covered.e, covered.units); return []; }
+      if (typeof x === 'number') {
+        const block = blockAt(c, x);
+        if (covered && block === covered.b) {
+          covered.units++;
+          wide(covered.e, covered.units);
+          if (x === block!.at + block!.len - 1) covered = null;
+          return [];
+        }
+        const e = wide(make1.cell(x), 1);
+        if (block && block.len > 1) covered = { b: block, e, units: 1 };
+        return [e];
+      }
+      return [wide(kind === 'n' ? hemi(x, { ns: x === 'N' ? 'S' : 'N' }) : kind === 'e' ? hemi(x, { ew: x === 'E' ? 'W' : 'E' })
+        : kind === 'z' ? make1.zone(x) : make('span', x), units)];
+    });
+    most = Math.max(most, sum);
+    into[row].replaceChildren(...parts);
+  }
+  into[0].parentElement!.style.setProperty('--cells', most.toFixed(2));
+}
+
 function renderSign(): void {
   const cell = (i: number) => {
     const block = blockAt(coord, i);
     const t = coord.slots[i];
-    const b = button(block ? (block.len === 1 ? `ƒ${compile(block.text)!.vars.join('')}` : block.text) : t, () => {}, block ? 'open calc' : /\d/.test(t) ? '' : 'open');
+    const text = !block ? t : block.text === '' ? '?' : block.len === 1 ? `ƒ${compile(block.text)!.vars.join('')}` : block.text;
+    const b = button(text, () => {}, block ? 'open calc' : /\d/.test(t) ? '' : 'open');
     // Finger und Maus laufen über #sign, hier kommt nur die Tastatur an.
     b.addEventListener('click', (e) => { if (e.detail === 0) tapSlot(i); });
     b.dataset.slot = String(i);
-    if (block) b.style.cssText = `flex-grow:${block.len};max-width:${block.len * 48}px`;
-    b.setAttribute('aria-label', `${block ? blockName(block.at, block.len) : slotName(i, coord)}: ${block?.text ?? t}`);
+    b.setAttribute('aria-label', `${block ? blockName(block.at, block.len) : slotName(i, coord)}: ${block ? block.text || 'noch keine Rechnung' : t}`);
     b.setAttribute('aria-pressed', String(mode === 'vars' ? i === slot : !!range && i >= range.from && i <= range.to));
     return b;
   };
-  const hemi = (text: string, flipped: Partial<Coord>) => {
-    const b = button(text, () => { update({ ...coord, ...flipped }); renderInput(); }, 'hemi');
-    b.setAttribute('aria-label', `Himmelsrichtung ${text}, antippen zum Wechseln`);
-    return b;
-  };
   const { list } = possible();
-  const lat = list[0]?.lat ?? setup.base?.lat ?? (coord.ns === 'S' ? -1 : 47);
-  const { rows } = SYSTEMS[coord.sys];
-  for (const row of [0, 1] as const) {
-    let covered: Block | undefined; // ein Knopf für die ganze Rechnung, auch über den Punkt hinweg
-    const parts = layout(coord, row, lat).flatMap((x, i) => {
-      if (typeof x === 'number') {
-        const block = blockAt(coord, x);
-        if (block && block.at !== x) { if (x === block.at + block.len - 1) covered = undefined; return []; }
-        if (block && block.len > 1) covered = block;
-        return cell(x);
-      }
-      if (covered) return [];
-      const kind = rows[row][i];
-      if (kind === 'n') return hemi(x, { ns: x === 'N' ? 'S' : 'N' });
-      if (kind === 'e') return hemi(x, { ew: x === 'E' ? 'W' : 'E' });
-      if (kind === 'z') {
-        const b = button(x, () => openPaste(asText(lat)), 'hemi');
-        b.setAttribute('aria-label', `UTM-Zone ${x}, antippen zum Ändern`);
-        return b;
-      }
-      return make('span', x, /[EN]/.test(x) ? 'axis' : '');
-    });
-    // Leerzeichen zwischen den Stellen macht der Abstand, nicht der Text.
-    $(row === 0 ? 'row1' : 'row2').replaceChildren(...parts.filter((e) => e.textContent !== ' '));
-  }
+  const lat = list[0]?.lat ?? near(coord)?.lat ?? (coord.ns === 'S' ? -1 : 47);
+  drawRows(coord, lat, [$('row1'), $('row2')], {
+    cell,
+    turn: (flipped) => { update({ ...coord, ...flipped }); renderInput(); },
+    zone: (x) => {
+      const b = button(x, () => openPaste(asText(lat)), 'hemi');
+      b.setAttribute('aria-label', `UTM-Zone ${x}, antippen zum Ändern`);
+      return b;
+    },
+  });
   $('sign').className = `sign ${coord.sys} ${mode}`;
-  $<HTMLSelectElement>('format').value = coord.sys;
+  $('format').textContent = name ? `${name} · ${SYSTEMS[coord.sys].name}` : SYSTEMS[coord.sys].name;
   $('extra').textContent = coord.sys === 'gmm' || !list.length ? '' : `GMM ${commonGmm(list)}`;
 }
 
@@ -311,7 +353,7 @@ function setMode(m: typeof mode): void {
 let kept: Partial<Record<SystemId, Coord>> = {};
 let switched: Coord | null = null;
 
-function setSystem(sys: SystemId): void {
+function setSystem(sys: SystemId): boolean {
   if (coord !== switched) kept = {};
   const { list } = possible();
   // Fehlen noch Werte, gibt es keine Punkte: dann gilt die Basis.
@@ -320,8 +362,7 @@ function setSystem(sys: SystemId): void {
   if (!next) {
     toast(!at ? 'Zuerst die Koordinate korrigieren, so gibt es keinen gültigen Punkt'
       : `${SYSTEMS[sys].name} gilt an diesem Ort nicht`);
-    renderSign();
-    return;
+    return false;
   }
   const before = coord;
   const lost = usedVars(before).length > 0 && !kept[sys];
@@ -331,11 +372,12 @@ function setSystem(sys: SystemId): void {
   range = null;
   if (lost) {
     replace(next, `Variablen gelten nur in ${SYSTEMS[before.sys].name}. Hier steht jetzt ${list.length ? 'ein Punkt aus der Mitte' : 'die Basis'}, setze die offenen Stellen neu.`);
-    return;
+    return true;
   }
   update(next);
   solving = '';
   renderInput();
+  return true;
 }
 
 /** Solange nichts offen ist, tippt man die Basis ein: Sie läuft mit. */
@@ -345,14 +387,19 @@ function followBase(next: Coord): Setup {
   return follows ? { ...setup, base: { lat: then.lat, lon: then.lon } } : setup;
 }
 
-function renderMode(): void {
-  const b = (m: typeof mode, text: string) => {
-    const e = button(text, () => { setMode(m); renderInput(); });
-    e.setAttribute('role', 'radio');
-    e.setAttribute('aria-checked', String(mode === m));
-    return e;
-  };
-  $('mode').replaceChildren(b('vars', 'Variablen'), b('calc', 'Rechnung'));
+/** Umschalter mit zwei oder drei Seiten. */
+function choose<T extends string>(label: string, now: T, options: [T, string][], pick: (v: T, b: HTMLButtonElement) => void): HTMLElement {
+  const box = make('div', '', 'switch');
+  box.setAttribute('role', 'radiogroup');
+  box.setAttribute('aria-label', label);
+  for (const [v, text] of options) {
+    const b = button('', () => pick(v, b));
+    b.append(make('span', text));
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(now === v));
+    box.append(b);
+  }
+  return box;
 }
 
 function textInput(id: string, label: string, value: string): HTMLInputElement {
@@ -372,10 +419,11 @@ function renderEditor(): void {
   const now = coord.slots[slot];
   const isVar = !/\d/.test(now);
   const keys = make('div', '', 'keys');
+  if (isVar) keys.dataset.var = now;
   for (let d = 0; d <= maxDigit(coord, slot); d++) {
     const b = button(String(d), () => {
       const next = setSlot(coord, slot, String(d))!;
-      update(next, '', marks, followBase(next));
+      update(next, '', { setup: followBase(next) });
       // zügig durchtippen
       const free = coord.slots.findIndex((_, i) => i > slot && !blockAt(coord, i));
       if (free > 0) slot = free;
@@ -432,7 +480,8 @@ function renderCalcEditor(): void {
     const next = setBlock(coord, from, to, input.value);
     if (!next) { toast(`${f.run({})} passt nicht in ${len === 1 ? 'diese Stelle' : `diese ${len} Stellen`}`); return; }
     update(next);
-    range = null;
+    const open = next.blocks.find((b) => b.text === '');
+    range = open ? { from: open.at, to: open.at + open.len - 1 } : null; // gleich die nächste fehlende
     renderInput();
   });
   const signs = make('div', '', 'keys signs');
@@ -458,7 +507,7 @@ function renderCalcs(): void {
   const ring = circle();
   for (const b of [...coord.blocks].sort((x, y) => x.at - y.at)) {
     const e = button('', () => { range = { from: b.at, to: b.at + b.len - 1 }; renderInput(); $('sign').scrollIntoView(); }, 'calcitem');
-    e.append(make('span', blockName(b.at, b.len)), make('b', b.text));
+    e.append(make('span', blockName(b.at, b.len)), make('b', b.text || 'Rechnung eintragen'));
     const r = ring && blockRange(coord, b, ring);
     const pad = (n: number) => String(n).padStart(b.len, '0');
     if (r) e.append(make('span', r === 'none' ? 'Im Umkreis ist kein Ergebnis möglich' : `Im Umkreis: Ergebnis ${pad(r[0])} bis ${pad(r[1])}`, 'inring'));
@@ -492,7 +541,9 @@ function digitVar(n: string): HTMLElement[] {
   const s = button('Lösung', () => { solving = n; renderVars(); });
   s.setAttribute('aria-label', `Lösung für ${n} einsetzen`);
   head.append(s);
-  return [head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); text.textContent = summary(v); fresh(); })];
+  const row = strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); text.textContent = summary(v); fresh(); });
+  row.dataset.var = n;
+  return [head, row];
 }
 
 function calcVar(n: string): HTMLElement[] {
@@ -525,8 +576,7 @@ function calcVar(n: string): HTMLElement[] {
 function renderVars(): void {
   const box = $('vars');
   box.replaceChildren();
-  const inCalc = new Set(coord.blocks.flatMap((b) => compile(b.text)!.vars));
-  const names = usedVars(coord).filter((n) => (mode === 'calc' ? inCalc.has(n) : isDigitVar(coord, n)));
+  const names = usedVars(coord).filter((n) => mode === 'calc' || isDigitVar(coord, n));
   if (names.length === 0) return;
   if (mode === 'vars') {
     const link = button(allVars ? 'Variablen ausblenden' : `Alle Variablen einblenden (${names.length})`, () => { allVars = !allVars; solving = ''; renderVars(); }, 'link');
@@ -535,56 +585,72 @@ function renderVars(): void {
     if (!allVars) return;
   }
   for (const n of names) box.append(...(isDigitVar(coord, n) ? digitVar(n) : calcVar(n)));
-  if (names.some((n) => isDigitVar(coord, n))) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'));
+  if (names.some((n) => isDigitVar(coord, n))) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'), make('p', '', 'hint nohint'));
+}
+
+/** Ziffern rot färben, mit denen man ausserhalb des Umkreises landet. */
+function paintOutside(): void {
+  const ring = circle();
+  const known = new Map<string, Set<number>>();
+  let some = false;
+  document.querySelectorAll<HTMLElement>('#input [data-var]').forEach((row) => {
+    const n = row.dataset.var!;
+    if (!known.has(n)) known.set(n, ring ? outside(coord, n, ring) : new Set());
+    for (const b of row.querySelectorAll('button')) {
+      const no = known.get(n)!.has(Number(b.textContent));
+      b.classList.toggle('no', no);
+      if (no) { some = true; b.setAttribute('aria-label', `${b.textContent}, ausserhalb des Umkreises`); } else b.removeAttribute('aria-label');
+    }
+  });
+  const hint = document.querySelector('.nohint');
+  if (hint) hint.textContent = some ? 'Rot: Damit liegt kein Punkt im Umkreis.' : '';
 }
 
 // ---------- Umkreis ----------
 
 function setAround(next: Partial<Setup>, tag = ''): void {
-  update(coord, tag, marks, { ...setup, ...next });
+  update(coord, tag, { setup: { ...setup, ...next } });
 }
 
-function renderLimit(): void {
-  const pick = make('div', '', 'switch');
-  pick.setAttribute('role', 'radiogroup');
-  pick.setAttribute('aria-label', 'Umkreis');
-  const option = (a: Setup['around'], text: string, go: (b: HTMLButtonElement) => void) => {
-    const b = button('', () => go(b));
-    b.append(make('span', text));
-    b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String(setup.around === a));
-    return b;
-  };
-  pick.append(
-    option('off', 'Aus', () => { setAround({ around: 'off' }); renderInput(); }),
-    option('base', 'Um Basis', () => { setAround({ around: 'base' }); renderInput(); if (!setup.base) openBase(); }),
-    option('me', 'Um Standort', (b) => withLocation(b, (f) => { setAround({ around: 'me', me: { lat: f.lat, lon: f.lon } }); renderInput(); })));
+/** Der Umkreis im Wegpunkt-Dialog. */
+function limitSection(): HTMLElement[] {
+  const pick = choose('Umkreis', setup.around, [['off', 'Aus'], ['base', 'Um Basis'], ['me', 'Um Standort']], (a, b) => {
+    if (a === 'me') { withLocation(b, (f) => { setAround({ around: 'me', me: { lat: f.lat, lon: f.lon } }); redraw(); }); return; }
+    setAround({ around: a });
+    redraw();
+    if (a === 'base' && !setup.base) openBase();
+  });
+  const redraw = () => { allVars = true; renderInput(); renderSheet(); };
   const parts: HTMLElement[] = [make('h2', 'Umkreis'), pick];
-  if (setup.around !== 'off') {
-    const size = textInput('size', 'Abstand', String(setup.size || '').replace('.', ','));
-    size.inputMode = 'decimal';
-    size.addEventListener('input', () => {
-      const v = Number(size.value.replace(',', '.'));
-      setAround({ size: v > 0 && v <= 20000 ? v : 0 }, 'size');
-      fresh();
-    });
-    const unit = make('select') as HTMLSelectElement;
-    unit.setAttribute('aria-label', 'Einheit');
-    unit.append(new Option('m', 'm'), new Option('km', 'km'));
-    unit.value = setup.unit;
-    unit.addEventListener('change', () => { setAround({ unit: unit.value as Setup['unit'] }); fresh(); });
-    const fresh = () => { renderSign(); renderCalcs(); renderVars(); renderShow(); };
-    const label = make('label', 'Höchstens') as HTMLLabelElement;
-    label.htmlFor = 'size';
-    const row = make('div', '', 'sizerow');
-    row.append(label, size, unit);
-    const at = setup.around === 'base' ? setup.base : setup.me;
-    const place = make('div', '', 'fits');
-    place.append(make('span', `${setup.around === 'base' ? 'Basis' : 'Standort'}: ${at ? inText(at) : 'noch nicht gesetzt'}`));
-    if (setup.around === 'base') place.append(button('Ändern', openBase));
-    parts.push(row, place, make('p', '', 'hint count'));
-  }
-  $('limit').replaceChildren(...parts);
+  if (setup.around === 'off') return parts;
+  const size = textInput('size', 'Abstand', String(setup.size || '').replace('.', ','));
+  size.inputMode = 'decimal';
+  size.addEventListener('input', () => {
+    const v = Number(size.value.replace(',', '.'));
+    setAround({ size: v > 0 && v <= 20000 ? v : 0 }, 'size');
+    renderInput();
+  });
+  const unit = make('select') as HTMLSelectElement;
+  unit.setAttribute('aria-label', 'Einheit');
+  unit.append(new Option('m', 'm'), new Option('km', 'km'));
+  unit.value = setup.unit;
+  unit.addEventListener('change', () => { setAround({ unit: unit.value as Setup['unit'] }); renderInput(); });
+  const label = make('label', 'Höchstens') as HTMLLabelElement;
+  label.htmlFor = 'size';
+  const row = make('div', '', 'sizerow');
+  row.append(label, size, unit);
+  const at = setup.around === 'base' ? setup.base : setup.me;
+  const place = make('div', '', 'fits');
+  place.append(make('span', `${setup.around === 'base' ? 'Basis' : 'Standort'}: ${at ? inText(at) : 'noch nicht gesetzt'}`));
+  if (setup.around === 'base') place.append(button('Ändern', openBase));
+  parts.push(row, place, make('p', ringText(), 'hint count'));
+  return parts;
+}
+
+function ringText(): string {
+  const { inside: near, total } = possible();
+  return !circle() ? (setup.size > 0 ? 'Zuerst die Basis setzen, damit der Umkreis gilt.' : 'Abstand eintragen, damit der Umkreis gilt.')
+    : total ? `${near} von ${total} Punkten liegen im Umkreis.` : 'Noch zu viele Möglichkeiten zum Zählen.';
 }
 
 const inText = (p: LatLon): string => { const c = inSystem(p); return format(c, c.slots, p.lat).join(' '); };
@@ -594,21 +660,24 @@ function renderShow(): void {
   const b = $<HTMLButtonElement>('show');
   const empty = usedVars(coord).filter((n) => coord.vars[n].length === 0);
   b.disabled = problem !== '';
-  b.textContent = problem === 'values' ? (empty.length > 3 ? 'Es fehlen noch Werte' : `Werte für ${empty.join(', ')} fehlen`)
+  b.textContent = problem === 'calc' ? 'Es fehlt noch eine Rechnung' : problem === 'values' ? (empty.length > 3 ? 'Es fehlen noch Werte' : `Werte für ${empty.join(', ')} fehlen`)
     : problem === 'many' ? (near > MAX_SHOWN ? `${near} Punkte sind zu viele` : 'Zu viele Möglichkeiten')
       : problem === 'limit' ? 'Kein Punkt im Umkreis' : problem === 'invalid' ? 'Keine gültigen Punkte'
         : list.length === 1 ? '1 Punkt zeigen' : `${list.length} Punkte zeigen`;
-  const count = document.querySelector('#limit .count');
-  if (count) count.textContent = !circle() ? 'Abstand eintragen, damit der Umkreis gilt.' : total ? `${near} von ${total} Punkten liegen im Umkreis.` : '';
+  const count = document.querySelector('#sheet .count');
+  if (count) count.textContent = ringText();
+  const ring = $<HTMLButtonElement>('ring');
+  ring.hidden = mode === 'calc' || setup.around === 'off';
+  ring.textContent = circle() ? `Umkreis ${String(setup.size).replace('.', ',')} ${setup.unit} um ${setup.around === 'base' ? 'Basis' : 'Standort'}${total ? `: ${near} von ${total} Punkten` : ''}`
+    : 'Umkreis noch nicht vollständig';
+  paintOutside();
 }
 
 function renderInput(): void {
-  renderMode();
   renderEditor(); // kann die gewählte Stelle verschieben
   renderSign();
   renderCalcs();
   renderVars();
-  renderLimit();
   renderShow();
 }
 
@@ -638,13 +707,237 @@ async function withLocation(b: HTMLButtonElement, done: (f: Fix) => void): Promi
   b.disabled = false;
 }
 
-$('reset').addEventListener('click', () => { slot = SYSTEMS[coord.sys].first; allVars = false; replace(fromLatLon(coord.sys, START) ?? fromLatLon('gmm', START)!, 'Eingabe zurückgesetzt', {}, { ...setup, base: START, around: 'off' }); });
+/** Im gewünschten System, ausserhalb seines Gebiets in GMM. */
+const inSystem = (p: LatLon, sys = coord.sys): Coord => fromLatLon(sys, p) ?? fromLatLon('gmm', p)!;
 
-/** Im gewählten System, ausserhalb seines Gebiets in GMM. */
-const inSystem = (p: LatLon): Coord => fromLatLon(coord.sys, p) ?? fromLatLon('gmm', p)!;
+/** Ersetzt die Eingabe samt Markierungen und Name. «Rückgängig» holt alles zurück. */
+function newWaypoint(next: Coord, message: string, wish: Mode): void {
+  const open = usedVars(next).length > 0;
+  const at = near(next)!;
+  const ready = !open && next.blocks.length === 0;
+  // Mit offenen Stellen bleibt die Basis, meist ist es das Listing von vorher. Weit weg gehört sie zu einem anderen Cache.
+  const base = ready ? { lat: at.lat, lon: at.lon } : setup.base && distance(setup.base, at) < 50000 ? setup.base : null;
+  allVars = open;
+  $<HTMLDialogElement>('sheet').close();
+  replace(next, message, { marks: {}, name: '', mode: next.blocks.length ? 'calc' : open ? 'vars' : wish, setup: { ...setup, base, around: 'off' } });
+  const first = next.slots.findIndex((t) => !/\d/.test(t));
+  slot = first >= 0 ? first : SYSTEMS[next.sys].first;
+  const empty = next.blocks.find((b) => b.text === '');
+  if (empty) range = { from: empty.at, to: empty.at + empty.len - 1 }; // gleich die Rechnung eintragen
+  renderInput();
+}
 
-$('locate').addEventListener('click', () => withLocation($('locate'), (f) =>
-  replace(inSystem(f), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`, marks, { ...setup, base: { lat: f.lat, lon: f.lon } })));
+// ---------- Wegpunkt-Dialog ----------
+
+const sheet = $<HTMLDialogElement>('sheet');
+/** Was für den neuen Wegpunkt gewählt ist. typed: eingetippte Stellen, null auf der ersten Seite. */
+let plan: { frame: Frame; mode: Mode; typed: string[] | null; pos: number; error: string } = { frame: coord, mode, typed: null, pos: 0, error: '' };
+let dropping = '';
+
+function openSheet(): void {
+  const { sys, ns, ew, zone } = coord;
+  plan = { frame: { sys, ns, ew, zone }, mode, typed: null, pos: 0, error: '' };
+  dropping = '';
+  renderSheet();
+  sheet.showModal();
+  sheet.scrollTop = 0;
+}
+
+function renderSheet(): void {
+  // Beim Eintippen zeichnet jede Ziffer neu: Der Fokus bleibt auf demselben Knopf, sonst kommt die Tastatur nicht mehr an.
+  const at = [...sheet.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
+  const head = make('div', '', 'sheethead');
+  const title = make('h2', plan.typed ? 'Koordinate eintippen' : 'Wegpunkt');
+  title.id = 'sheettitle';
+  const close = button('×', () => sheet.close(), 'x');
+  close.setAttribute('aria-label', 'Schliessen');
+  head.append(title, close);
+  sheet.replaceChildren(head, ...(plan.typed ? typeSection(plan.typed) : [...newSection(), ...(mode === 'vars' ? limitSection() : []), ...saveSection()]));
+  if (!plan.typed || !sheet.open) return;
+  sheet.querySelectorAll('button')[at]?.focus();
+  if (!sheet.contains(document.activeElement) || document.activeElement === sheet) sheet.focus();
+}
+
+function newSection(): HTMLElement[] {
+  const format = make('select') as HTMLSelectElement;
+  format.id = 'sys';
+  format.append(...SYSTEM_IDS.map((id) => new Option(SYSTEMS[id].name, id)));
+  format.value = plan.frame.sys;
+  format.addEventListener('change', () => { plan.frame = { ...plan.frame, sys: format.value as SystemId }; renderSheet(); });
+  const label = make('label', 'Format') as HTMLLabelElement;
+  label.htmlFor = 'sys';
+  const row = make('div', '', 'formatrow');
+  row.append(label, format);
+  const go = make('div', '', 'two');
+  const here = button('', () => withLocation(here, (f) => {
+    const next = inSystem(f, plan.frame.sys);
+    const other = next.sys === plan.frame.sys ? '' : `. ${SYSTEMS[plan.frame.sys].name} gilt hier nicht, darum ${SYSTEMS[next.sys].name}`;
+    newWaypoint(next, `Standort übernommen, auf ${Math.round(f.accuracy)} m genau${other}`, plan.mode);
+  }), 'primary');
+  here.append(make('span', 'Standort'));
+  go.append(here, button('Einfügen', () => {
+    // UTM braucht eine Zone: die von hier, bis man sie ändert.
+    const at = near(coord) ?? START;
+    plan.frame = { ...plan.frame, zone: fromLatLon('utm', at)?.zone ?? 32 };
+    plan.typed = SYSTEMS[plan.frame.sys].places.flat().map(() => '');
+    plan.pos = 0;
+    plan.error = '';
+    renderSheet();
+  }, 'primary'));
+  const out = [make('h3', 'Neu'), row, choose('Art', plan.mode, [['vars', 'Variablen'], ['calc', 'Rechnung']], (m) => { plan.mode = m; renderSheet(); }), go];
+  if (plan.frame.sys !== coord.sys || plan.mode !== mode) {
+    out.push(button('Jetzige Koordinate umstellen', () => {
+      if (plan.frame.sys !== coord.sys && !setSystem(plan.frame.sys)) return;
+      if (plan.mode !== mode) setMode(plan.mode);
+      sheet.close();
+      renderInput();
+    }, 'full'));
+  }
+  return out;
+}
+
+/** Jede Stelle ein Feld, darunter die Ziffern. */
+function typeSection(typed: string[]): HTMLElement[] {
+  const c: Coord = { ...plan.frame, slots: typed, blocks: [], vars: {} };
+  const first = SYSTEMS[c.sys].places[0].length;
+  const sign = make('div', '', `sign ${c.sys}`);
+  const coords = make('div', '', 'coords');
+  const lines: [HTMLElement, HTMLElement] = [make('div', '', 'row'), make('div', '', 'row')];
+  coords.append(...lines);
+  sign.append(coords);
+  const lat = c.ns === 'S' ? -1 : 47;
+  drawRows(c, lat, lines, {
+    cell: (i) => {
+      const b = button(typed[i], () => { plan.pos = i; renderSheet(); }, typed[i] ? '' : 'empty');
+      b.setAttribute('aria-label', `${slotName(i, c)}: ${typed[i] || 'leer'}`);
+      b.setAttribute('aria-pressed', String(i === plan.pos));
+      return b;
+    },
+    turn: (flipped) => { plan.frame = { ...plan.frame, ...(flipped.ns ? { ns: flipped.ns } : { ew: flipped.ew! }) }; renderSheet(); },
+    zone: () => make('span', String(c.zone)),
+  });
+  const put = (t: string) => {
+    typed[plan.pos] = t;
+    plan.error = '';
+    if (plan.pos < typed.length - 1) plan.pos++;
+    renderSheet();
+  };
+  const back = () => {
+    if (!typed[plan.pos] && plan.pos > 0) plan.pos--;
+    typed[plan.pos] = '';
+    renderSheet();
+  };
+  const pad = make('div', '', 'numpad');
+  for (const d of [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]) {
+    const b = button(String(d), () => put(String(d)));
+    b.disabled = d > maxDigit(c, plan.pos);
+    pad.append(b);
+  }
+  const under = make('div', '', 'two');
+  under.append(button('Leer lassen', () => put('')), button('Löschen', back));
+  sheet.onkeydown = (e) => {
+    if (!plan.typed || e.target instanceof HTMLSelectElement) return;
+    if (/^\d$/.test(e.key) && Number(e.key) <= maxDigit(c, plan.pos)) put(e.key);
+    else if (e.key === 'Backspace') back();
+  };
+  const ok = button('Übernehmen', () => {
+    // Ohne die vordersten Stellen läge der Punkt irgendwo auf der Welt.
+    const lead = c.sys === 'utm' || c.sys === 'lv95' ? [0, 1, first, first + 1] : [0, 1, first, first + 1, first + 2];
+    const open = typed.filter((t) => !t).length;
+    if (lead.some((i) => !typed[i])) plan.error = lead.length === 5 ? 'Bitte mindestens die Grad von beiden Zeilen eintippen.' : 'Bitte mindestens die ersten zwei Stellen beider Zeilen eintippen.';
+    else if (plan.mode === 'vars' && open > 8) plan.error = `Es sind noch ${open} Stellen leer, höchstens 8 können Variablen sein.`;
+    else {
+      const next = fromTyped(plan.frame, typed, plan.mode);
+      if (next) { newWaypoint(next, 'Neuer Wegpunkt übernommen', plan.mode); return; }
+      plan.error = 'Diese Koordinate gibt es nicht. Bitte die Ziffern prüfen.';
+    }
+    renderSheet();
+  }, 'primary');
+  const foot = make('div', '', 'two');
+  foot.append(button('Zurück', () => { plan.typed = null; renderSheet(); }), ok);
+  const out: HTMLElement[] = [sign];
+  if (c.sys === 'utm') {
+    const zone = make('select') as HTMLSelectElement;
+    zone.setAttribute('aria-label', 'UTM-Zone');
+    for (let z = 1; z <= 60; z++) zone.append(new Option(`Zone ${z}`, String(z)));
+    zone.value = String(c.zone);
+    zone.addEventListener('change', () => { plan.frame = { ...plan.frame, zone: Number(zone.value) }; renderSheet(); });
+    const half = make('select') as HTMLSelectElement;
+    half.setAttribute('aria-label', 'Erdhälfte');
+    half.append(new Option('Nord', 'N'), new Option('Süd', 'S'));
+    half.value = c.ns;
+    half.addEventListener('change', () => { plan.frame = { ...plan.frame, ns: half.value as 'N' | 'S' }; renderSheet(); });
+    const row = make('div', '', 'two');
+    row.append(zone, half);
+    out.push(row);
+  }
+  const error = make('p', plan.error, 'error');
+  error.setAttribute('role', 'alert');
+  out.push(make('p', slotName(plan.pos, c), 'now'), pad, under,
+    make('p', plan.mode === 'vars' ? 'Leere Stellen werden zu Variablen.' : 'Leere Stellen bekommen danach eine Rechnung.', 'hint'),
+    error, foot, button('Als Text einfügen', async () => {
+      let text = '';
+      try { text = await navigator.clipboard.readText(); } catch { /* nicht erlaubt: von Hand ins Feld einfügen */ }
+      openPaste(text.trim().slice(0, 300));
+    }, 'link'));
+  return out;
+}
+
+function saveSection(): HTMLElement[] {
+  const form = make('form', '', 'calcrow') as HTMLFormElement;
+  const input = textInput('savename', 'Name für den jetzigen Stand', name);
+  input.autocapitalize = 'sentences';
+  input.maxLength = 40;
+  input.placeholder = 'Name, z. B. GC-Code';
+  const ok = make('button', 'Speichern', 'primary') as HTMLButtonElement;
+  const check = () => { ok.textContent = findSave(input.value.trim()) ? 'Ersetzen' : 'Speichern'; };
+  input.addEventListener('input', check);
+  check();
+  form.append(input, ok);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const n = input.value.trim();
+    if (!n) { toast('Bitte einen Namen eintragen'); return; }
+    try { putSave({ name: n, time: Date.now(), state: { ...state(), name: n } }); } catch { toast('Speichern geht in diesem Browser nicht, z. B. im privaten Modus'); return; }
+    name = n;
+    save();
+    renderSign();
+    renderSheet();
+    toast(`«${n}» gespeichert`);
+  });
+  const out: HTMLElement[] = [make('h2', 'Stand speichern'), form];
+  const list = saves();
+  if (list.length) out.push(make('h2', 'Stand laden'));
+  for (const s of list) {
+    const row = make('div', '', 'saverow');
+    if (dropping === s.name) {
+      row.append(make('span', `«${s.name}» löschen?`), button('Nein', () => { dropping = ''; renderSheet(); }), button('Löschen', () => {
+        try { dropSave(s.name); } catch { toast('Löschen hat nicht geklappt'); }
+        dropping = '';
+        renderSheet();
+      }, 'danger'));
+    } else {
+      const open = button('', () => {
+        const old = readState(s.state);
+        if (!old) { toast('Dieser Stand ist nicht mehr lesbar'); return; }
+        sheet.close();
+        allVars = true;
+        slot = SYSTEMS[old.coord.sys].first;
+        replace(old.coord, `«${s.name}» geladen`, { ...old, name: s.name });
+      }, 'saved');
+      open.append(make('b', s.name), make('span', new Date(s.time).toLocaleString('de-CH', { dateStyle: 'medium', timeStyle: 'short' })));
+      open.setAttribute('aria-label', `${s.name} laden`);
+      const x = button('×', () => { dropping = s.name; renderSheet(); }, 'x');
+      x.setAttribute('aria-label', `${s.name} löschen`);
+      row.append(open, x);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+$('waypoint').addEventListener('click', openSheet);
+$('ring').addEventListener('click', openSheet);
 
 // ---------- Einfügen ----------
 
@@ -662,25 +955,21 @@ function openPaste(text: string, base = false): void {
   box.showModal();
   area.focus();
 }
-$('paste').addEventListener('click', () => openPaste(''));
 $('pasteok').addEventListener('click', () => {
   const c = parse(area.value);
   if (!c) {
     $('pasteerror').textContent = `Das kann ich nicht als Koordinate lesen. Beispiel: N 47° 12.3A5 E 008° 32.123`;
     return;
   }
-  const at = usedVars(c).length === 0 ? { lat: points(c)[0].lat, lon: points(c)[0].lon } : null;
-  if (forBase && !at) { $('pasteerror').textContent = 'Die Basis braucht eine ganze Koordinate ohne Variablen.'; return; }
-  box.close();
-  if (forBase) { setAround({ base: at }); renderInput(); return; }
-  // Mit Variablen zählt das System, in dem sie geschrieben sind.
   const open = usedVars(c).length > 0;
-  const next = open || c.sys === coord.sys ? c : inSystem(points(c)[0]);
-  if (next.sys !== coord.sys) slot = SYSTEMS[next.sys].first;
-  // Wer Variablen einfügt, will sie sehen. Die Basis bleibt dann, meist ist es das Listing von vorher.
-  allVars = open;
-  if (c.blocks.length) setMode('calc');
-  replace(next, next.sys === coord.sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`, marks, at ? { ...setup, base: at } : setup);
+  if (forBase && open) { $('pasteerror').textContent = 'Die Basis braucht eine ganze Koordinate ohne Variablen.'; return; }
+  box.close();
+  const at = near(c)!;
+  if (forBase) { setAround({ base: { lat: at.lat, lon: at.lon } }); renderInput(); renderSheet(); return; }
+  // Mit Variablen zählt das System, in dem sie geschrieben sind.
+  const sys = sheet.open ? plan.frame.sys : coord.sys;
+  const next = open || c.sys === sys ? c : inSystem(points(c)[0], sys);
+  newWaypoint(next, next.sys === sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`, sheet.open ? plan.mode : mode);
 });
 
 // ---------- Karte ----------
@@ -717,7 +1006,7 @@ function setMark(p: Point, m: Mark): void {
   const k = keyOf(p);
   const next = { ...marks };
   if (next[k] === m) delete next[k]; else next[k] = m;
-  update(coord, '', next);
+  update(coord, '', { marks: next });
   if (next[k] === 'hidden') chosen = null;
   drawDots();
   renderDetail();
@@ -898,7 +1187,7 @@ function keepVisible(): void {
 function showHidden(): void {
   const next = { ...marks };
   for (const p of found) if (markOf(p) === 'hidden') delete next[keyOf(p)];
-  update(coord, '', next);
+  update(coord, '', { marks: next });
   drawDots();
   renderDetail();
 }
@@ -1053,10 +1342,6 @@ $('me').addEventListener('click', () => withLocation($('me'), (f) => {
 }));
 
 document.querySelectorAll('.undo').forEach((b) => b.addEventListener('click', undo));
-
-const pick = $<HTMLSelectElement>('format');
-pick.append(...SYSTEM_IDS.map((id) => new Option(SYSTEMS[id].name, id)));
-pick.addEventListener('change', () => setSystem(pick.value as SystemId));
 
 load();
 paintUndo();

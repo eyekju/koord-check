@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { distance, parse, points, setBlock, type Coord } from '../src/coords';
-import { blockRange, inside, varRange } from '../src/limit';
+import { blockRange, inside, outside, varRange } from '../src/limit';
+import { dropSave, findSave, putSave, saves } from '../src/saves';
 import { parseValues, summary } from '../src/values';
 import { SYSTEMS } from '../src/systems';
 
@@ -47,6 +48,37 @@ describe('Umkreis', () => {
       expect(hi).toBeGreaterThanOrEqual(450);
       expect(hi).toBeLessThanOrEqual(455);
     }
+  });
+});
+
+describe('Ziffern ausserhalb des Umkreises', () => {
+  const circle = { at, radius: 200 }; // etwa 0.108 Minuten nach Norden und 0.159 nach Osten
+  it('wenige Varianten: genau gerechnet', () => {
+    const c = parse('N 47° 12.A45 E 008° 32.123')!;
+    expect([...outside(c, 'A', circle)]).toEqual([0, 1, 5, 6, 7, 8, 9]);
+  });
+  it('sehr viele Varianten: trotzdem eine Aussage, nie zu streng', () => {
+    const c = parse('N 47° 12.ABC E 008° 32.DEF')!;
+    expect([...outside(c, 'A', circle)]).toEqual([0, 1, 5, 6, 7, 8, 9]);
+    expect([...outside(c, 'D', circle)]).toEqual([3, 4, 5, 6, 7, 8, 9]);
+    expect(outside(c, 'B', circle).size).toBe(0);
+    expect([...outside({ ...c, vars: { ...c.vars, A: [4] } }, 'B', circle)]).toEqual([6, 7, 8, 9]);
+  });
+});
+
+describe('Gespeicherte Stände', () => {
+  const data = new Map<string, string>();
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } } as unknown as Storage;
+  it('speichert, ersetzt bei gleichem Namen und löscht', () => {
+    putSave({ name: 'GC1', time: 1, state: { a: 1 } }, store);
+    putSave({ name: 'Zweiter', time: 2, state: {} }, store);
+    putSave({ name: 'gc1', time: 3, state: { a: 2 } }, store);
+    expect(saves(store).map((s) => s.name)).toEqual(['gc1', 'Zweiter']);
+    expect(findSave('GC1', store)!.state).toEqual({ a: 2 });
+    dropSave('GC1', store);
+    expect(saves(store)).toHaveLength(1);
+    data.set('koord-check-saves', '{kaputt');
+    expect(saves(store)).toEqual([]);
   });
 });
 

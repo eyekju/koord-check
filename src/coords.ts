@@ -4,7 +4,7 @@
 import { compile, type Vars } from './formula';
 import { bandOf, SYSTEMS, type Frame, type LatLon, type SystemId } from './systems';
 
-/** Eine Rechnung, deren Ergebnis die Stellen ab at füllt, vorne mit Nullen ergänzt. */
+/** Eine Rechnung, deren Ergebnis die Stellen ab at füllt, vorne mit Nullen ergänzt. Leerer Text: noch keine Rechnung. */
 export interface Block { at: number; len: number; text: string }
 
 export interface Coord extends Frame {
@@ -86,7 +86,7 @@ function digitsOf(c: Coord, at: number, len: number, v: number): number[] | null
 
 /** Prüft alles und gleicht die Werte an: Stellen beginnen mit allen Ziffern, Rechnungen ohne Werte. */
 function withVars(c: Coord): Coord | null {
-  if (c.slots.some((s) => !/^[0-9A-Z]$/.test(s)) || c.blocks.some((b) => !compile(b.text))) return null;
+  if (c.slots.some((s) => !/^[0-9A-Z]$/.test(s)) || c.blocks.some((b) => b.text !== '' && !compile(b.text))) return null;
   const out: Coord = { ...c, vars: {} };
   for (const n of usedVars(c)) {
     if (!isDigitVar(c, n)) { out.vars[n] = c.vars[n] ?? []; continue; }
@@ -133,14 +133,14 @@ export function fromLatLon(sys: SystemId, p: LatLon): Coord | null {
 }
 
 /** Anzahl Varianten aus den gewählten Werten. */
-export const combos = (c: Coord): number => usedVars(c).reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1);
+export const combos = (c: Coord): number => (c.blocks.some((b) => b.text === '') ? 0 : 1) * usedVars(c).reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1);
 
 const cache = new WeakMap<Coord, Point[]>();
 
 /** Alle Punkte, die mit den gewählten Werten möglich sind, jeder nur einmal. Leer, wenn es mehr als MAX_COMBOS Varianten wären. */
 export function points(c: Coord): Point[] {
   let list = cache.get(c);
-  if (!list) cache.set(c, list = combos(c) > MAX_COMBOS ? [] : compute(c));
+  if (!list) cache.set(c, list = combos(c) > MAX_COMBOS || combos(c) === 0 ? [] : compute(c));
   return list;
 }
 
@@ -168,6 +168,38 @@ function compute(c: Coord): Point[] {
     if (at) found.set(key, { ...at, digits, from: [v] });
   }
   return [...found.values()];
+}
+
+/** Aus eingetippten Stellen. Leere werden zu Variablen oder, zusammenhängend, zu Blöcken, die noch eine Rechnung brauchen. */
+export function fromTyped(f: Frame, typed: string[], empty: 'vars' | 'calc'): Coord | null {
+  const first = SYSTEMS[f.sys].places[0].length;
+  const slots = [...typed];
+  const blocks: Block[] = [];
+  typed.forEach((t, i) => {
+    if (t !== '') return;
+    if (empty === 'vars') { slots[i] = freeLetter({ slots, blocks }); return; }
+    slots[i] = '0';
+    const b = blocks[blocks.length - 1];
+    if (b && b.at + b.len === i && i !== first) b.len++;
+    else blocks.push({ at: i, len: 1, text: '' });
+  });
+  return checked({ ...f, slots, blocks, vars: {} });
+}
+
+/** Ein Punkt, der ungefähr dort liegt, wo die Koordinate hinzeigt: offene Stellen probeweise gefüllt. null, wenn sie so nirgends gilt. */
+export function near(c: Coord): LatLon | null {
+  const open = c.slots.map((s, i) => !/\d/.test(s) || !!blockAt(c, i));
+  for (const k of open.includes(true) ? [5, 4, 3, 2, 1, 0, 6, 7, 8, 9] : [0]) {
+    const at = SYSTEMS[c.sys].toLatLon(c, c.slots.map((s, i) => (open[i] ? Math.min(k, maxDigit(c, i)) : Number(s))));
+    if (at) return at;
+  }
+  return null;
+}
+
+/** null, wenn die Koordinate falsch geschrieben ist, z. B. 72 Minuten. */
+function checked(raw: Coord): Coord | null {
+  const c = withVars(raw);
+  return c && (points(c).length > 0 || near(c)) ? c : null;
 }
 
 /** Zerlegt eine Zeile in feste Zeichen und Stellen (als Nummer). */
@@ -254,13 +286,7 @@ function build(f: Partial<Frame> & { sys: SystemId }, raw: string[]): Coord | nu
   if (slots.length !== SYSTEMS[f.sys].places.flat().length) return null;
   // Jedes ? ist eine eigene Unbekannte, gleiche Buchstaben gehören zusammen.
   slots.forEach((t, i) => { if (/^[?*_]$/.test(t)) slots[i] = freeLetter({ slots, blocks }); });
-  const c = withVars({ ns: 'N', ew: 'E', zone: 0, ...f, vars: {}, slots, blocks });
-  if (!c) return null;
-  // Offene Stellen probeweise füllen: Mit keiner Ziffer gültig heisst falsch geschrieben, z. B. 72 Minuten.
-  const open = c.slots.map((s, i) => !/\d/.test(s) || !!blockAt(c, i));
-  const ok = points(c).length > 0 || (open.includes(true) && upTo(9).some((k) =>
-    SYSTEMS[c.sys].toLatLon(c, c.slots.map((s, i) => (open[i] ? Math.min(k, maxDigit(c, i)) : Number(s))))));
-  return ok ? c : null;
+  return checked({ ns: 'N', ew: 'E', zone: 0, ...f, vars: {}, slots, blocks });
 }
 
 /** Liest alle Systeme, auch mit Platzhaltern. Das Ergebnis ist im System, in dem der Text geschrieben ist. */
