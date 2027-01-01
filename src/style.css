@@ -245,5 +245,8 @@ dialog .two { margin-top: 12px; }
 .signs2 canvas { width: 30px; height: 30px; }
 .signs2 .rank { width: 26px; height: 26px; }
 .signs2 button { width: 40px; min-height: 40px; flex: none; pointer-events: none; }
+.signs2.chips { grid-template-columns: 52px 1fr; }
+.signs2 .values { margin: 0; }
+.signs2 .values button { width: 52px; padding: 0; }
 .texts dt { font-weight: 600; }
 .texts dd + dt { margin-top: 10px; }

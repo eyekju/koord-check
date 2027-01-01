@@ -64,7 +64,7 @@ const USE = `
   <li>Werte mit negativem oder zu grossem Ergebnis fallen weg.</li>
 </ul>
 <h3>4. Umkreis</h3>
-<p>Unter «Bearbeiten» legst du fest, wie weit der Cache höchstens entfernt ist, in Luftlinie um die Basis oder deinen Standort. Die Basis ist meist die Koordinate aus dem Listing. Punkte ausserhalb fallen weg. Das geht vorerst nur bei «Variablen», nicht bei «Rechnung».</p>
+<p>Unter «Bearbeiten» legst du fest, wie weit der Cache höchstens entfernt ist, in Luftlinie um die Basis oder deinen Standort. Die Basis ist meist die Koordinate aus dem Listing. Punkte ausserhalb fallen weg.</p>
 <h3>5. Punkte zeigen</h3>
 <p>Der grosse Knopf unten öffnet die Karte. Die Knöpfe rechts wechseln die Karte, zeigen deinen Standort und machen den letzten Schritt rückgängig. Unten änderst du die Werte der Variablen, und «Eingabe» führt zurück.</p>
 <h3>6. Treffer markieren</h3>
@@ -80,9 +80,17 @@ const USE = `
 <p>Karten und Bewertung brauchen Internet.</p>`;
 
 const RING = `
-<dl class="signs2 keys">
-  <dt><button type="button" class="no" tabindex="-1">7</button></dt><dd><b>Rot und durchgestrichen: geht nicht.</b> Mit diesem Wert liegt kein Punkt im Umkreis, solange die anderen Variablen so bleiben, wie sie eingestellt sind.</dd>
-</dl>`;
+<dl class="signs2 chips">
+  <dt><span class="values"><button type="button" class="yes" tabindex="-1"><span>7</span></button></span></dt><dd><b>Grün mit ✓: geht sicher.</b> Der Punkt liegt im Umkreis, egal welcher der eingetragenen Werte bei den anderen Variablen stimmt.</dd>
+  <dt><span class="values"><button type="button" class="some" tabindex="-1"><span>7</span></button></span></dt><dd><b>Gelb mit ~: kommt darauf an.</b> Nur mit einem Teil der anderen Werte liegt der Punkt im Umkreis.</dd>
+  <dt><span class="values"><button type="button" class="no" tabindex="-1"><span>7</span></button></span></dt><dd><b>Rot und durchgestrichen: geht nicht.</b> Mit keinem der anderen Werte liegt ein Punkt im Umkreis.</dd>
+</dl>
+<ul>
+  <li>Grün und Gelb gibt es bei «Rechnung», sobald alle Rechnungen und Werte eingetragen sind. Bei «Variablen» wird nur Rot angezeigt.</li>
+  <li>Bei sehr vielen Kombinationen ist nur rot, was sicher nicht geht. Der Rest bleibt ohne Farbe.</li>
+  <li>Grün heisst hier nur «im Umkreis», nicht «richtige Lösung».</li>
+</ul>
+<p>Bei «Rechnung» steht im leeren Feld, was noch möglich ist, zum Beispiel «Wert muss eine Zahl von 3 bis 12 sein». Geht nicht jede Zahl dazwischen, steht das darunter. «Übernehmen» trägt alle möglichen Werte ein.</p>`;
 
 const TABS = [['Ergebnisse lesen', RESULTS.replace('<!--ring-->', RING)], ['Bedienung', USE]];
 
