@@ -52,9 +52,9 @@ export function valueList(name: string, values: number[], onChange: (v: number[]
     b.addEventListener('click', () => onChange(next));
     row.append(b);
   };
-  if (values.length === 0) key('0 bis 9', `Für ${name} 0 bis 9 eintragen`, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  else if (values.length <= 20) for (const v of values) key(`${v} ×`, `Wert ${v} entfernen`, values.filter((x) => x !== v));
+  if (values.length <= 20) for (const v of values) key(`${v} ×`, `Wert ${v} entfernen`, values.filter((x) => x !== v));
   if (values.length > 1) key('Alle löschen', `Alle Werte für ${name} löschen`, []);
-  box.append(form, row);
+  box.append(form);
+  if (values.length) box.append(row);
   return box;
 }
