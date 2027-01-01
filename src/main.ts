@@ -1,5 +1,8 @@
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow/latin-700.css';
 import './style.css';
 import {
   choices, commonGmm, distance, format, formatDistance, freeLetter, fromLatLon, layout, maxDigit, MAX_VARS,
@@ -286,14 +289,15 @@ function renderVars(): void {
     const all = choices(coord, n);
     const set = (v: number[], tag = '') => update({ ...coord, vars: { ...coord.vars, [n]: v } }, tag);
     const head = make('div', '', 'varhead');
-    head.append(make('h2', `Variable ${n}`),
+    const range = make('span', summary(coord.vars[n]), 'range');
+    head.append(make('h2', `Variable ${n}`), range,
       button('Alle', () => { set(all); renderVars(); renderShow(); }),
       button('Keine', () => { set([]); renderVars(); renderShow(); }));
     if (solving === n) { box.append(...solveRow(n, all)); continue; }
     const s = button('Lösung', () => { solving = n; renderVars(); });
     s.setAttribute('aria-label', `Lösung für ${n} einsetzen`);
     head.append(s);
-    box.append(head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); renderShow(); }));
+    box.append(head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); range.textContent = summary(v); renderShow(); }));
   }
   if (box.childElementCount) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'));
 }
@@ -302,7 +306,7 @@ function renderShow(): void {
   const n = points(coord).length;
   const b = $<HTMLButtonElement>('show');
   b.disabled = n === 0;
-  b.textContent = n === 0 ? 'Keine gültigen Punkte' : n === 1 ? 'Show: 1 Punkt' : `Show: ${n} Punkte`;
+  b.textContent = n === 0 ? 'Keine gültigen Punkte' : n === 1 ? '1 Punkt zeigen' : `${n} Punkte zeigen`;
 }
 
 function renderInput(): void {
@@ -327,11 +331,14 @@ function locate(): Promise<Fix> {
 }
 
 async function withLocation(b: HTMLButtonElement, done: (f: Fix) => void): Promise<void> {
-  const label = b.textContent;
+  const label = b.querySelector('span'); // auf der Karte nur ein Symbol
+  const text = label?.textContent ?? '';
   b.disabled = true;
-  b.textContent = 'Suche …';
+  b.setAttribute('aria-busy', 'true');
+  if (label) label.textContent = 'Suche …';
   try { fix = await locate(); done(fix); } catch (e) { toast((e as Error).message); }
-  b.textContent = label;
+  if (label) label.textContent = text;
+  b.removeAttribute('aria-busy');
   b.disabled = false;
 }
 
@@ -482,7 +489,7 @@ function drawDots(): void {
   const order: Level[] = ['none', 'bad', 'ok', 'good'];
   for (const p of [...found].sort((x, y) => order.indexOf(levelOf(x)) - order.indexOf(levelOf(y)))) {
     const mark = markOf(p);
-    if (p === chosen || mark === 'hidden') continue;
+    if (mark === 'hidden') continue;
     if (mark === 'searched') {
       shape([p.lat, p.lon], size * 0.8, 'none', '#fff').addTo(dots);
       continue;
@@ -491,14 +498,16 @@ function drawDots(): void {
     shape([p.lat, p.lon], size * (level === 'good' ? 1.15 : 1), level).addTo(dots);
   }
   if (chosen) {
-    L.circleMarker([chosen.lat, chosen.lon], { radius: 15, color: '#fff', weight: 3, fillColor: '#111', fillOpacity: 1, interactive: false }).addTo(dots);
-    L.circleMarker([chosen.lat, chosen.lon], { radius: 8, stroke: false, fillColor: markOf(chosen) === 'searched' ? '#fff' : COLOR[levelOf(chosen)], fillOpacity: 1, interactive: false }).addTo(dots);
+    // Ring um den gewählten Punkt, sein Zeichen bleibt sichtbar.
+    for (const [color, weight] of [['#fff', 7], ['#10241b', 3.5]] as [string, number][]) {
+      L.circleMarker([chosen.lat, chosen.lon], { radius: 24, color, weight, fill: false, interactive: false }).addTo(dots);
+    }
   }
   const order3 = ranks();
   for (const [i, p] of found.entries()) {
     const rank = order3[i];
     if (!rank) continue;
-    const number = L.divIcon({ className: `rank ${levelOf(p)}${p === chosen ? ' chosen' : ''}`, html: String(rank), iconSize: [26, 26] });
+    const number = L.divIcon({ className: `rank ${levelOf(p)}`, html: String(rank), iconSize: [26, 26] });
     L.marker([p.lat, p.lon], { icon: number, interactive: false, keyboard: false }).addTo(dots);
   }
 }
@@ -535,7 +544,7 @@ function rateInfo(): HTMLElement[] {
   if (found.length === 0) return [make('span', 'Mit diesen Ziffern gibt es keinen Punkt')];
   if (rateState === 'busy') return [make('span', 'Wege und Gelände laden …')];
   if (rateState === 'failed') return [retry()];
-  if (rateState === 'far') return [make('span', fix ? 'Zu weit verstreut für eine Bewertung' : 'Weit verstreut: «Ich» antippen, dann bewerte ich die nächsten')];
+  if (rateState === 'far') return [make('span', fix ? 'Zu weit verstreut für eine Bewertung' : 'Weit verstreut: Standort-Knopf antippen, dann bewerte ich die nächsten')];
   const box = make('div', '', 'levels');
   for (const l of ['good', 'ok', 'bad', 'none'] as Level[]) {
     const n = found.filter((p) => levelOf(p) === l && markOf(p) !== 'hidden' && markOf(p) !== 'searched').length;
