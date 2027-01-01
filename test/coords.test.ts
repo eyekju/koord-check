@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { choices, distance, format, fromDecimal, parse, points, setSlot, usedVars } from '../src/coords';
+import { compile } from '../src/formula';
+
+const text = (c: NonNullable<ReturnType<typeof parse>>) => {
+  const f = format(c, c.slots);
+  return `${f.north} ${f.east}`;
+};
+const REF = 'N 47° 12.345 E 008° 32.123';
+
+describe('Umrechnung', () => {
+  it('rechnet Dezimalgrad in GMM und zurück', () => {
+    const c = fromDecimal(47.20575, 8.5353833);
+    expect(text(c)).toBe(REF);
+    const [p] = points(c);
+    expect(p.lat).toBeCloseTo(47.20575, 6);
+    expect(p.lon).toBeCloseTo(8.5353833, 5);
+  });
+  it('rundet 59.9999 Minuten auf das nächste Grad', () => {
+    expect(text(fromDecimal(46.9999999, 7.9999999))).toBe('N 47° 00.000 E 008° 00.000');
+  });
+  it('kann Süd und West', () => {
+    const c = fromDecimal(-33.5, -70.25);
+    expect(text(c)).toBe('S 33° 30.000 W 070° 15.000');
+    expect(points(c)[0]).toMatchObject({ lat: -33.5, lon: -70.25 });
+  });
+});
+
+describe('Einlesen', () => {
+  it.each([
+    [REF, REF],
+    ['N47 12.345 E8 32.123', REF],
+    ["n 47° 12,345' o 8° 32,123'", REF],
+    ['N 47° 12.345\nE 008° 32.123', REF],
+    ['47.20575, 8.5353833', REF],
+    ['N 47.20575 E 8.5353833', REF],
+    [`47°12'20.7"N 8°32'07.4"E`, REF],
+    ['N 47° 12.3A5 E 008° 32.1?3', 'N 47° 12.3A5 E 008° 32.1B3'],
+    ['N 47° 12.345E 008° 32.123', REF],
+    ['-33.5, -70.25', 'S 33° 30.000 W 070° 15.000'],
+  ])('%s', (input, out) => {
+    const c = parse(input);
+    expect(c && text(c)).toBe(out);
+  });
+  it.each(['', 'Hallo', 'N 47° 72.345 E 008° 32.123', '91.0, 8.5', 'N 47° AB.CDE E 008° 32.123', 'N 47° 12.3456 E 008° 32.123'])(
+    'lehnt ab: %s', (t) => expect(parse(t)).toBeNull());
+});
+
+describe('Offene Stellen', () => {
+  const c = parse('N 47° 12.3A5 E 008° 32.1B3')!;
+  it('zwei offene Stellen ergeben 100 verschiedene Punkte im richtigen Abstand', () => {
+    const p = points(c);
+    expect(p).toHaveLength(100);
+    expect(new Set(p.map((x) => `${x.lat},${x.lon}`)).size).toBe(100);
+    expect(distance(p[0], p[10])).toBeCloseTo(18.53, 1); // 0.01 Minuten Nord
+    expect(distance(p[0], p[1])).toBeCloseTo(12.59, 1); // 0.01 Minuten Ost auf 47 Grad
+    const x = p.find((q) => q.digits[5] === 4 && q.digits[13] === 2)!;
+    expect(x.lat).toBeCloseTo(47.20575, 8);
+  });
+  it('nimmt nur die gewählten Ziffern', () => {
+    expect(points({ ...c, vars: { A: [2, 3, 4], B: [1, 7] } })).toHaveLength(6);
+    expect(points({ ...c, vars: { A: [2, 3, 4], B: [] } })).toHaveLength(0);
+  });
+  it('Zehnerminuten gehen nur bis 5, drei Variablen bis 1000 Punkte', () => {
+    expect(choices(setSlot(c, 2, 'C')!, 'C')).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(points(parse('N 47° 12.ABC E 008° 32.123')!)).toHaveLength(1000);
+    expect(setSlot(parse('N 47° 12.ABC E 008° 32.123')!, 13, 'D')).toBeNull();
+  });
+});
+
+describe('Variablen und Rechnungen', () => {
+  it('dieselbe Variable in Nord und Ost läuft gemeinsam', () => {
+    const p = points(parse('N 47° 12.3A5 E 008° 32.1A3')!);
+    expect(p).toHaveLength(10);
+    expect(p.every((x) => x.digits[5] === x.digits[13])).toBe(true);
+  });
+  it('Rechnung schliesst Werte aus, die keine Ziffer ergeben', () => {
+    const c = parse('N 47° 12.3(A+4)5 E 008° 32.1(A*2)3')!;
+    expect(usedVars(c.slots)).toEqual(['A']);
+    expect(points(c).map((p) => p.from[0].A)).toEqual([0, 1, 2, 3, 4]); // A*2 darf höchstens 9 sein
+    expect(points(parse('N 47° 12.3(A/2)5 E 008° 32.123')!).map((p) => p.digits[5])).toEqual([0, 1, 2, 3, 4]);
+  });
+  it('gleicher Punkt aus mehreren Varianten zählt einmal', () => {
+    const p = points(parse('N 47° 12.3(A+B)5 E 008° 32.123')!);
+    expect(p).toHaveLength(10);
+    expect(p.find((x) => x.digits[5] === 2)!.from).toHaveLength(3);
+  });
+  it('rechnet Punkt vor Strich und mit Klammern', () => {
+    const r = (t: string, v = {}) => compile(t)?.run(v);
+    expect(r('2+3*2')).toBe(8);
+    expect(r('(2+3)*2-1')).toBe(9);
+    expect(r('8-3-2')).toBe(3);
+    expect(r('-A+9', { A: 4 })).toBe(5);
+    expect(r('8:2')).toBe(4);
+  });
+  it.each(['', 'A+', '(A', 'AB', '2A', 'alert(1)', 'A;B', 'A+(', '()'])('lehnt ab: %s', (t) => expect(compile(t)).toBeNull());
+});
