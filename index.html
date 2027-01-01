@@ -12,6 +12,7 @@
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <link rel="manifest" href="./manifest.webmanifest">
+<script>addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.installPrompt = e; });</script>
 </head>
 <body>
 <main id="input">
@@ -27,6 +28,7 @@
     <div id="extra"></div>
   </section>
   <div class="pad">
+    <div id="installhint" hidden><p>Finalfinder als App auf deinem Startbildschirm</p><button id="installadd" class="primary">App installieren</button><button id="installoff" class="x" aria-label="Hinweis ausblenden">×</button></div>
     <button id="ring" hidden></button>
     <section id="editor"></section>
     <section id="calcs"></section>
@@ -61,7 +63,8 @@
 <dialog id="installhelp" tabindex="-1" aria-labelledby="installtitle">
   <h2 id="installtitle">App installieren</h2>
   <div id="installtext"></div>
-  <form method="dialog"><button class="primary full">Verstanden</button></form>
+  <button id="installnow" class="primary full" hidden>Jetzt installieren</button>
+  <form method="dialog"><button class="full">Schliessen</button></form>
 </dialog>
 
 <dialog id="pastebox">

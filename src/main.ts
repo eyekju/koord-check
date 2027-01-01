@@ -126,6 +126,7 @@ function load(): void {
   } catch { /* ohne Speicher starten */ }
 }
 function save(): void {
+  if (draft) return; // im Dialog gilt erst, was übernommen ist
   try { localStorage.setItem(KEY, JSON.stringify({ ...state(), layer })); } catch { /* privat surfen */ }
 }
 
@@ -141,6 +142,9 @@ function toast(text: string): void {
 }
 
 // ---------- Ändern und rückgängig machen ----------
+
+/** Stand beim Öffnen des Dialogs, solange darin etwas offen ist. Änderungen wirken als Vorschau, bis man sie übernimmt. */
+let draft: { old: State; past: State[]; slot: number; allVars: boolean; range: { from: number; to: number } | null } | null = null;
 
 const past: State[] = [];
 let lastTag = '';
@@ -682,7 +686,7 @@ function setAround(next: Partial<Setup>, tag = ''): void {
 /** Der Umkreis im Wegpunkt-Dialog. */
 function limitSection(): HTMLElement[] {
   const pick = choose('Umkreis', setup.around, [['off', 'Aus'], ['base', 'Um Basis'], ['me', 'Um Standort']], (a, b) => {
-    if (a === 'me') { withLocation(b, (f) => { setAround({ around: 'me', me: { lat: f.lat, lon: f.lon } }); redraw(); }); return; }
+    if (a === 'me') { withLocation(b, (f) => { if (!draft) return; setAround({ around: 'me', me: { lat: f.lat, lon: f.lon } }); redraw(); }); return; }
     setAround({ around: a });
     redraw();
     if (a === 'base' && !setup.base) openBase();
@@ -733,6 +737,7 @@ function renderShow(): void {
         : list.length === 1 ? '1 Punkt zeigen' : `${list.length} Punkte zeigen`;
   const count = document.querySelector('#sheet .count');
   if (count) count.textContent = ringText();
+  paintApply();
   const ring = $<HTMLButtonElement>('ring');
   ring.hidden = setup.around === 'off';
   ring.textContent = circle() ? `Umkreis ${String(setup.size).replace('.', ',')} ${setup.unit} um ${setup.around === 'base' ? 'Basis' : 'Standort'}${total ? `: ${near} von ${total} Punkten` : ''}`
@@ -779,6 +784,7 @@ const inSystem = (p: LatLon, sys = coord.sys): Coord => fromLatLon(sys, p) ?? fr
 
 /** Ersetzt die Eingabe samt Markierungen und Name. «Rückgängig» holt alles zurück. */
 function newWaypoint(next: Coord, message: string, wish: Mode): void {
+  dropDraft(); // der neue Wegpunkt ersetzt, was im Dialog sonst noch offen war
   const open = usedVars(next).length > 0;
   const at = near(next)!;
   const ready = !open && next.blocks.length === 0;
@@ -798,6 +804,61 @@ function newWaypoint(next: Coord, message: string, wish: Mode): void {
 // ---------- Wegpunkt-Dialog ----------
 
 const sheet = $<HTMLDialogElement>('sheet');
+const beginDraft = (): void => { draft = { old: state(), past: [...past], slot, allVars, range }; };
+
+/** Geändert ist, was auf der Hauptseite anders wird. Zurückgestellt zählt nicht. */
+function changed(): boolean {
+  if (!draft) return false;
+  const key = (s: State) => JSON.stringify([s.mode, s.coord, s.setup.around === 'off' ? 'off' : s.setup, s.marks]);
+  return key(draft.old) !== key(state()) || (!started() && plan.frame.sys !== coord.sys);
+}
+
+/** Verwirft die Vorschau und stellt den Stand vom Öffnen wieder her. */
+function dropDraft(): void {
+  if (!draft) return;
+  const d = draft;
+  past.splice(0, past.length, ...d.past);
+  setState(d.old);
+  ({ slot, allVars, range } = d);
+  lastTag = '';
+  draft = null;
+  paintUndo();
+}
+
+/** Macht aus der Vorschau einen einzigen Schritt, den «Rückgängig» ganz zurücknimmt. */
+function keepDraft(): void {
+  if (!draft) return;
+  const { old, past: before } = draft;
+  const any = changed();
+  draft = null;
+  past.splice(0, past.length, ...before, ...(any ? [old] : []));
+  if (past.length > 50) past.shift();
+  lastTag = '';
+  save();
+  paintUndo();
+}
+
+function applyDraft(): void {
+  const sys = plan.frame.sys;
+  const at = !started() && sys !== coord.sys ? near(coord) : null;
+  if (at) {
+    const next = inSystem(at, sys);
+    if (next.sys !== sys) { toast(`${SYSTEMS[sys].name} gilt hier nicht`); return; }
+    update(next);
+    slot = SYSTEMS[sys].first;
+    range = null;
+  }
+  keepDraft();
+  sheet.close();
+  renderInput();
+}
+
+/** «Übernehmen» gibt es nur, wenn etwas geändert ist. */
+function paintApply(): void {
+  const b = sheet.querySelector<HTMLElement>('.apply');
+  if (b) b.hidden = !changed();
+}
+
 /** Was für den neuen Wegpunkt gewählt ist. typed: eingetippte Stellen, null auf der ersten Seite. */
 let plan: { frame: Frame; typed: string[] | null; pos: number; error: string } = { frame: coord, typed: null, pos: 0, error: '' };
 let dropping = '';
@@ -816,6 +877,7 @@ function openPlan(): void {
 
 function openSheet(): void {
   openPlan();
+  beginDraft();
   renderSheet();
   sheet.showModal();
   sheet.focus(); // sonst ist gleich die Formatwahl umrahmt
@@ -839,8 +901,11 @@ function renderSheet(): void {
     rest.disabled = !ready;
     rest.append(...limitSection(), ...saveSection());
     if (!ready) rest.append(make('p', mode === 'vars' ? 'Geht, sobald Variablen gesetzt sind.' : 'Geht, sobald eine Rechnung gesetzt ist.', 'hint'));
+    const apply = make('div', '', 'apply');
+    apply.append(button('Übernehmen', applyDraft, 'primary full'));
     sheet.replaceChildren(head, choose('Art', mode, [['vars', 'Variablen'], ['calc', 'Rechnung']], (m) => { setMode(m); renderInput(); renderSheet(); }),
-      ...(ready ? [againSection()] : startSection()), rest, ...loadSection());
+      ...(ready ? [againSection()] : startSection()), rest, ...loadSection(), apply);
+    paintApply();
   }
   if (!plan.typed || !sheet.open) return;
   sheet.querySelectorAll('button')[at]?.focus();
@@ -853,7 +918,7 @@ function formatRow(locked: boolean): HTMLElement {
   format.append(...SYSTEM_IDS.map((id) => new Option(SYSTEMS[id].name + (id === 'gmm' ? ' (Standard)' : ''), id)));
   format.value = plan.frame.sys;
   format.disabled = locked;
-  format.addEventListener('change', () => { plan.frame = { ...plan.frame, sys: format.value as SystemId }; });
+  format.addEventListener('change', () => { plan.frame = { ...plan.frame, sys: format.value as SystemId }; paintApply(); });
   const label = make('label', 'Format') as HTMLLabelElement;
   label.htmlFor = 'sys';
   const row = make('div', '', 'formatrow');
@@ -867,6 +932,7 @@ function againSection(): HTMLElement {
   if (!asking) { box.append(button('Neu', () => { asking = true; renderSheet(); }, 'full')); return box; }
   const row = make('div', '', 'two');
   row.append(button('Nein', () => { asking = false; renderSheet(); }), button('Ja, neu beginnen', () => {
+    dropDraft(); // «Neu» hat eine eigene Rückfrage und gilt sofort
     update(fromLatLon('gmm', START)!, '', { marks: {}, name: '', setup: { ...setup, base: null, me: null, around: 'off' } });
     slot = SYSTEMS.gmm.first;
     range = null;
@@ -875,6 +941,7 @@ function againSection(): HTMLElement {
     allVars = false;
     renderInput();
     openPlan();
+    beginDraft();
     renderSheet();
   }, 'danger'));
   box.append(make('p', 'Bist du sicher? Die jetzige Eingabe wird geleert. Gespeicherte Stände bleiben.'), row);
@@ -1000,7 +1067,10 @@ function saveSection(): HTMLElement[] {
   input.maxLength = 40;
   input.placeholder = 'Name, z. B. GC-Code';
   const ok = make('button', 'Speichern', 'primary') as HTMLButtonElement;
-  const check = () => { ok.textContent = findSave(input.value.trim()) ? 'Ersetzen' : 'Speichern'; };
+  const check = () => {
+    ok.textContent = findSave(input.value.trim()) ? 'Ersetzen' : 'Speichern';
+    ok.disabled = !input.value.trim();
+  };
   input.addEventListener('input', check);
   check();
   form.append(input, ok);
@@ -1010,7 +1080,8 @@ function saveSection(): HTMLElement[] {
     if (!n) { toast('Bitte einen Namen eintragen'); return; }
     try { putSave({ name: n, time: Date.now(), state: { ...state(), name: n } }); } catch { toast('Speichern geht in diesem Browser nicht, z. B. im privaten Modus'); return; }
     name = n;
-    save();
+    keepDraft(); // gespeichert ist, was man sieht, darum gilt es jetzt auch
+    beginDraft();
     renderSign();
     renderSheet();
     toast(`«${n}» gespeichert`);
@@ -1034,6 +1105,7 @@ function loadSection(): HTMLElement[] {
       const open = button('', () => {
         const old = readState(s.state);
         if (!old) { toast('Dieser Stand ist nicht mehr lesbar'); return; }
+        dropDraft();
         sheet.close();
         digitBefore.clear();
         allVars = true;
@@ -1051,6 +1123,14 @@ function loadSection(): HTMLElement[] {
   return out;
 }
 
+// Mit dem Kreuz, Escape oder der Zurück-Taste geschlossen: nichts übernehmen.
+sheet.addEventListener('close', () => {
+  if (!draft) return;
+  const lost = changed();
+  dropDraft();
+  renderInput();
+  if (lost) toast('Änderungen verworfen');
+});
 $('waypoint').addEventListener('click', openSheet);
 $('ring').addEventListener('click', openSheet);
 
