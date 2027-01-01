@@ -1,6 +1,6 @@
 // Umkreis um die Basis oder den Standort, und was er für Rechnungen und Variablen übrig lässt.
-import { assign, blockAt, choices, combos, distance, maxDigit, points, type Block, type Coord } from './coords';
-import { compile, whole } from './formula';
+import { blockAt, choices, combos, distance, isDigitVar, MAX_COMBOS, maxDigit, points, usedVars, type Block, type Coord } from './coords';
+import { compile, type Span } from './formula';
 import { SYSTEMS, type LatLon } from './systems';
 
 export interface Circle { at: LatLon; radius: number }
@@ -60,29 +60,95 @@ export function blockRange(c: Coord, b: Block, circle: Circle): [number, number]
   return min <= max ? [min, max] : 'none';
 }
 
-const LAST = 9999;
+/** Grösste Zahl, die sich als Wert eintragen lässt. */
+const TOP = 999999;
 
-/** Werte einer Variable, die im Umkreis noch möglich sind. null, solange in denselben Rechnungen andere Werte fehlen. */
-export function varRange(c: Coord, name: string, circle: Circle): number[] | null {
-  const tests: ((x: number) => boolean)[] = [];
+/** Prüft, ob eine Variable zwischen lo und hi noch in den Umkreis führen kann. Im Zweifel ja. null, wenn sich nichts sagen lässt. */
+function tester(c: Coord, name: string, circle: Circle): ((lo: number, hi: number) => boolean) | null {
+  // Fehlen bei einer anderen Variable die Werte, kann sie jede natürliche Zahl sein.
+  const spans: Record<string, Span> = {};
+  for (const n of usedVars(c)) {
+    const v = c.vars[n] ?? [];
+    spans[n] = v.length ? [Math.min(...v), Math.max(...v)] : [0, isDigitVar(c, n) ? 9 : TOP];
+  }
+  const tests: ((x: Span) => boolean)[] = [];
   for (const b of c.blocks) {
     const f = compile(b.text);
     if (!f?.vars.includes(name)) continue;
-    const others = f.vars.filter((n) => n !== name);
-    const size = others.reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1);
     const range = blockRange(c, b, circle);
-    if (size === 0 || size > 100 || !range) return null;
-    if (range === 'none') return [];
-    const sets = assign(c, others);
-    tests.push((x) => sets.some((v) => {
-      const y = whole(f.run({ ...v, [name]: x }));
-      return y !== null && y >= range[0] && y <= range[1];
-    }));
+    if (!range) return null;
+    if (range === 'none') { tests.push(() => false); continue; }
+    tests.push((x) => {
+      const y = f.span({ ...spans, [name]: x });
+      return y !== null && y[1] >= range[0] - 0.51 && y[0] <= range[1] + 0.51; // ab ,5 wird gerundet
+    });
   }
-  if (tests.length === 0) return null;
-  const out: number[] = [];
-  for (let x = 0; x <= LAST; x++) if (tests.every((t) => t(x))) out.push(x);
-  return out[out.length - 1] === LAST ? null : out; // nach oben offen
+  return tests.length ? (lo, hi) => tests.every((t) => t([lo, hi])) : null;
+}
+
+export interface VarRange {
+  from: number;
+  to: number;
+  /** Genau die möglichen Werte. null, solange nur die Grenzen bekannt sind. */
+  values: number[] | null;
+}
+
+/** Werte einer Variable, die im Umkreis noch möglich sind. 'none', wenn es keine gibt, null, wenn es sich nicht eingrenzen lässt. */
+export function varRange(c: Coord, name: string, circle: Circle): VarRange | 'none' | null {
+  const test = tester(c, name, circle);
+  if (!test) return null;
+  let steps = 0;
+  // Immer weiter halbieren: 'none' heisst sicher nichts, null heisst zu aufwendig.
+  const end = (lo: number, hi: number, up: boolean): number | 'none' | null => {
+    if (++steps > 20000) return null;
+    if (!test(lo, hi)) return 'none';
+    if (lo === hi) return lo;
+    const mid = (lo + hi) >> 1;
+    const near = up ? end(mid + 1, hi, up) : end(lo, mid, up);
+    return near !== 'none' ? near : up ? end(lo, mid, up) : end(mid + 1, hi, up);
+  };
+  const from = end(0, TOP, false);
+  if (from === 'none' || from === null) return from;
+  steps = 0;
+  const to = end(0, TOP, true);
+  if (to === null || to === 'none') return null;
+  const wide = { ...c, vars: { ...c.vars, [name]: [] as number[] } };
+  const others = combos({ ...wide, vars: { ...wide.vars, [name]: [0] } });
+  if (others > 0 && (to - from + 1) * others <= 20000) {
+    for (let x = from; x <= to; x++) wide.vars[name].push(x);
+    const ok = new Set(points(wide).filter((p) => inside(circle, p)).flatMap((p) => p.from.map((v) => v[name])));
+    const values = wide.vars[name].filter((x) => ok.has(x));
+    return values.length ? { from: values[0], to: values[values.length - 1], values } : 'none';
+  }
+  return to === TOP ? null : { from, to, values: null };
+}
+
+/** yes: mit allen Werten der anderen Variablen im Umkreis, some: nur mit einem Teil davon, no: nie. */
+export type Fit = 'yes' | 'some' | 'no';
+
+/** Stufe je eingetragenem Wert. Ist nicht alles durchgerechnet (complete), fehlen Werte, über die sich nichts Sicheres sagen lässt. */
+export function fits(c: Coord, circle: Circle): { of: Record<string, Map<number, Fit>>; complete: boolean } {
+  const names = usedVars(c);
+  const n = combos(c);
+  const complete = n > 0 && n <= MAX_COMBOS;
+  const of: Record<string, Map<number, Fit>> = {};
+  if (complete) {
+    const hits = Object.fromEntries(names.map((v) => [v, new Map<number, number>()]));
+    for (const p of points(c)) {
+      if (!inside(circle, p)) continue;
+      for (const v of p.from) for (const k of names) hits[k].set(v[k], (hits[k].get(v[k]) ?? 0) + 1);
+    }
+    for (const k of names) {
+      const all = n / c.vars[k].length;
+      of[k] = new Map(c.vars[k].map((x) => { const h = hits[k].get(x) ?? 0; return [x, h === 0 ? 'no' : h === all ? 'yes' : 'some']; }));
+    }
+  } else {
+    for (const k of names) {
+      const test = tester(c, k, circle);
+      of[k] = new Map((c.vars[k] ?? []).filter((x) => test && !test(x, x)).map((x) => [x, 'no']));
+    }
+  }
+  return { of, complete };
 }
 
 /** Gibt es eine Zifferfolge von lo bis hi, die an jeder Stelle nur erlaubte Ziffern hat? */
