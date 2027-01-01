@@ -241,7 +241,8 @@ function drawRows(c: Coord, lat: number, into: [HTMLElement, HTMLElement], make1
     most = Math.max(most, sum);
     into[row].replaceChildren(...parts);
   }
-  into[0].parentElement!.style.setProperty('--cells', most.toFixed(2));
+  const coords = into[0].parentElement!;
+  for (const e of [coords, coords.closest<HTMLElement>('.place')]) e?.style.setProperty('--cells', most.toFixed(2)); // der Knopf daneben richtet sich danach
 }
 
 function renderSign(): void {

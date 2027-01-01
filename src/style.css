@@ -22,7 +22,7 @@ button:disabled { background: #e6ebe8; border-color: var(--line); color: var(--q
 .bar h1 { margin: 0; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
 .bar h1 svg { flex: none; }
 .sign { background: var(--fir); color: #fff; padding: 12px; }
-.place { display: flex; align-items: center; gap: 8px; }
+.place { display: flex; align-items: center; gap: 8px; container-type: inline-size; }
 .coords { flex: 1; container-type: inline-size; }
 /* --cells: Breite der längeren Zeile in Stellen, --u: Breite eines Zeichens in Stellen */
 .row { --cell: min(44px, calc(100cqw / var(--cells))); display: flex; align-items: center; font-size: min(34px, calc(100cqw / var(--cells) * .95)); font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -31,8 +31,10 @@ button:disabled { background: #e6ebe8; border-color: var(--line); color: var(--q
 .row button { min-height: 46px; padding: 0; font-size: inherit; font-weight: inherit; color: inherit; background: none; border: 1.5px solid transparent; border-radius: 6px; }
 .row button.hemi, .row span:first-child { text-align: left; }
 .row button.empty { border-color: #7fa896; }
-/* Quadrat, so hoch wie beide Zeilen */
-#waypoint { --face: #1c6a4c; flex: none; width: 96px; height: 96px; padding: 0; display: grid; align-content: center; justify-items: center; gap: 4px; background: var(--face); border-color: #fff; color: #fff; border-radius: 10px; font-size: 15px; line-height: 1.1; }
+/* Quadrat von der Oberkante der oberen Ziffern bis zur Unterkante der unteren.
+   Zwischen den Zeilenmitten liegen 50px, Ziffern sind 0.7 so hoch wie die Schrift (--fs wie in .row) und sitzen etwas unter der Mitte. */
+#waypoint { --face: #1c6a4c; --fs: min(34px, calc((100cqw - 58px) * .95 / (var(--cells) + .665))); --side: calc(50px + .7 * var(--fs)); flex: none; width: var(--side); height: var(--side); min-height: 0; transform: translateY(calc(.03 * var(--fs))); padding: 0; display: grid; align-content: center; justify-items: center; gap: 2px; background: var(--face); border-color: #fff; color: #fff; border-radius: 9px; font-size: calc(var(--side) * .178); line-height: 1.1; }
+#waypoint svg { width: calc(var(--side) * .58); height: auto; }
 #waypoint:active { --face: #0a3525; }
 /* Abstand zwischen Fadenkreuz und Stift */
 #waypoint .gap { fill: var(--face); stroke: var(--face); stroke-width: 4; }
