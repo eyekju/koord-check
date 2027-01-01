@@ -112,6 +112,7 @@ h2 { font-size: 16px; margin: 20px 0 8px; }
 .signs { margin-top: 8px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .signs button { max-width: none; min-height: 46px; }
 .calcitem .note { color: #b00020; }
+.calcitem .rounded { color: var(--ink); }
 .calcitem { display: grid; width: 100%; text-align: left; padding: 9px 12px; font-weight: 500; }
 .calcitem + .calcitem { margin-top: 8px; }
 .calcitem b { font-size: 18px; overflow-wrap: anywhere; }

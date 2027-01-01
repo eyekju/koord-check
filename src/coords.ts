@@ -1,7 +1,7 @@
 // Koordinaten Stelle für Stelle, in jedem der wählbaren Systeme.
 // Jede Stelle ist eine Ziffer oder eine Variable. Eine Rechnung füllt eine oder mehrere Stellen.
 // Dieselbe Variable darf mehrfach vorkommen, auch in beiden Zeilen.
-import { compile, tidy, type Vars } from './formula';
+import { compile, tidy, whole, type Vars } from './formula';
 import { bandOf, SYSTEMS, type Frame, type LatLon, type SystemId } from './systems';
 
 /** Eine Rechnung, deren Ergebnis die Stellen ab at füllt, vorne mit Nullen ergänzt. Leerer Text: noch keine Rechnung. */
@@ -78,33 +78,43 @@ export function setBlock(c: Coord, from: number, to: number, text: string): Coor
 export const dropBlock = (c: Coord, b: Block): Coord => withVars({ ...c, blocks: c.blocks.filter((x) => x !== b) })!;
 
 /** Ergebnis einer Rechnung als Ziffern. null, wenn es nicht in die Stellen passt. */
-function digitsOf(c: Coord, at: number, len: number, v: number): number[] | null {
-  if (!Number.isInteger(v) || v < 0 || v >= 10 ** len) return null;
+function digitsOf(c: Coord, at: number, len: number, result: number): number[] | null {
+  const v = whole(result);
+  if (v === null || v >= 10 ** len) return null;
   const d = [...String(v).padStart(len, '0')].map(Number);
   return d.every((x, k) => x <= maxDigit(c, at + k)) ? d : null;
 }
 
-/** Zahl für Hinweise, nie still gerundet: 1,414… */
-const show = (v: number): string => (Number.isInteger(v) ? String(v) : `${String(Math.trunc(v * 1000) / 1000).replace('.', ',')}${Number.isInteger(v * 1000) ? '' : '…'}`);
+/** Zahl für Hinweise, mit Kommastellen: 1,414… */
+export const show = (v: number): string => (Number.isInteger(v) ? String(v) : `${String(Math.trunc(v * 1000) / 1000).replace('.', ',')}${Number.isInteger(v * 1000) ? '' : '…'}`);
 
 /** Warum ein Ergebnis nicht in die Stellen passt. '' heisst: Es passt. */
 export function misfit(c: Coord, at: number, len: number, v: number): string {
   if (!Number.isFinite(v)) return 'lässt sich nicht ausrechnen';
-  if (!Number.isInteger(v)) return `ergibt ${show(v)}, keine ganze Zahl`;
-  if (v < 0) return `ergibt ${v}, weniger als 0`;
-  if (v >= 10 ** len) return `ergibt ${v}, zu gross für ${len === 1 ? 'eine Stelle' : `${len} Stellen`}`;
-  return digitsOf(c, at, len, v) ? '' : `ergibt ${v}, hier geht höchstens ${Array.from({ length: len }, (_, k) => maxDigit(c, at + k)).join('')}`;
+  if (v < 0) return `ergibt ${show(v)}, weniger als 0`;
+  if (whole(v)! >= 10 ** len) return `ergibt ${show(v)}, zu gross für ${len === 1 ? 'eine Stelle' : `${len} Stellen`}`;
+  return digitsOf(c, at, len, v) ? '' : `ergibt ${show(v)}, hier geht höchstens ${Array.from({ length: len }, (_, k) => maxDigit(c, at + k)).join('')}`;
 }
 
-/** Hinweis, wenn Werte wegfallen, weil die Rechnung damit nicht aufgeht. */
-export function dropped(c: Coord, b: Block): string {
+/** Hinweise zu einer Rechnung: welche Werte wegfallen und wo gerundet wird. */
+export function notes(c: Coord, b: Block): { dropped: string; rounded: string } {
+  const out = { dropped: '', rounded: '' };
   const f = compile(b.text);
-  if (!f || f.vars.reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1) > MAX_COMBOS) return '';
-  const all = assign(c, f.vars);
-  const bad = all.flatMap((v) => { const why = misfit(c, b.at, b.len, f.run(v)); return why ? [{ v, why }] : []; });
-  if (bad.length === 0) return '';
-  const first = `${Object.entries(bad[0].v).map(([k, x]) => `${k} = ${x}`).join(', ')} ${bad[0].why}`;
-  return bad.length === all.length ? `Geht mit keinem Wert auf: ${first}.` : `${bad.length} von ${all.length} Varianten ${bad.length === 1 ? 'fällt' : 'fallen'} weg, z. B. ${first}.`;
+  if (!f || f.vars.reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1) > MAX_COMBOS) return out;
+  const named = (v: Vars) => Object.entries(v).map(([k, x]) => `${k} = ${x}`).join(', ');
+  const all = assign(c, f.vars).map((v) => { const y = f.run(v); return { v, y, why: misfit(c, b.at, b.len, y) }; });
+  const bad = all.filter((x) => x.why);
+  const uneven = all.filter((x) => !x.why && !Number.isInteger(x.y));
+  if (bad.length) {
+    const first = `${named(bad[0].v)} ${bad[0].why}`;
+    out.dropped = bad.length === all.length ? `Geht mit keinem Wert auf: ${first}.`
+      : `${bad.length} von ${all.length} Varianten ${bad.length === 1 ? 'fällt' : 'fallen'} weg, z. B. ${first}.`;
+  }
+  if (uneven.length) {
+    const { v, y } = uneven[0];
+    out.rounded = `Gerundet${all.length > 1 ? ` bei ${uneven.length} von ${all.length} Varianten, z. B.` : ':'} ${named(v)} ergibt ${show(y)} → ${whole(y)}`;
+  }
+  return out;
 }
 
 /** Prüft alles und gleicht die Werte an: Stellen beginnen mit allen Ziffern, Rechnungen ohne Werte. */

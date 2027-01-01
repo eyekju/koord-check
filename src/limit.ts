@@ -1,6 +1,6 @@
 // Umkreis um die Basis oder den Standort, und was er für Rechnungen und Variablen übrig lässt.
 import { assign, blockAt, choices, combos, distance, maxDigit, points, type Block, type Coord } from './coords';
-import { compile } from './formula';
+import { compile, whole } from './formula';
 import { SYSTEMS, type LatLon } from './systems';
 
 export interface Circle { at: LatLon; radius: number }
@@ -75,8 +75,8 @@ export function varRange(c: Coord, name: string, circle: Circle): number[] | nul
     if (range === 'none') return [];
     const sets = assign(c, others);
     tests.push((x) => sets.some((v) => {
-      const y = f.run({ ...v, [name]: x });
-      return Number.isInteger(y) && y >= range[0] && y <= range[1];
+      const y = whole(f.run({ ...v, [name]: x }));
+      return y !== null && y >= range[0] && y <= range[1];
     }));
   }
   if (tests.length === 0) return null;

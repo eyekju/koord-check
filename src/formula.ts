@@ -9,6 +9,9 @@ export const tidy = (text: string): string => text.toUpperCase().trim().replace(
 /** √2*√2 ergibt am Computer 2.0000000000000004. Solche winzigen Fehler weg, echte Nachkommastellen bleiben. */
 const clean = (x: number): number => (Math.abs(x - Math.round(x)) < 1e-9 ? Math.round(x) : x);
 
+/** Endergebnis als natürliche Zahl, ab ,5 aufgerundet. null, wenn es negativ oder nicht berechenbar ist. */
+export const whole = (x: number): number | null => (Number.isFinite(x) && x >= 0 ? Math.floor(x + 0.5 + 1e-9) : null);
+
 /** Gibt den Rechner zurück oder null, wenn die Rechnung nicht lesbar ist. */
 export function compile(text: string): { vars: string[]; run: (v: Vars) => number } | null {
   const src = tidy(text).replace(/[×·]/g, '*').replace(/[:÷]/g, '/').replace(/[−–]/g, '-')
