@@ -219,3 +219,34 @@ dialog .two { margin-top: 12px; }
 #confirm button:not(.primary) { background: none; color: #fff; border-color: #8fa398; }
 #confirm .primary { background: #fff; border-color: #fff; color: var(--fir); }
 #bar #confirm { margin: -10px -12px 10px; }
+
+/* Menü und Anleitung */
+.bar { position: relative; z-index: 4; justify-content: space-between; }
+#menuopen { width: 52px; min-height: 52px; margin-right: -10px; padding: 0; display: grid; place-items: center; background: none; border: 0; }
+#menuopen:active { background: var(--fir); }
+#menuopen:focus-visible { outline-color: #fff; outline-offset: -4px; }
+#menu { position: absolute; top: 100%; right: 8px; min-width: 200px; display: grid; padding: 6px; background: #fff; border: 1.5px solid var(--ink); border-radius: 10px; }
+#menu button { text-align: left; border: 0; font-size: 17px; }
+#help { width: min(640px, 100vw); max-width: none; height: 100dvh; max-height: none; border: 0; border-radius: 0; padding: calc(8px + env(safe-area-inset-top)) 0 0; }
+#help[open] { display: flex; flex-direction: column; }
+#help:focus-visible { outline: none; }
+#help .sheethead { padding: 0 16px; margin-bottom: 6px; }
+#helptabs { flex: none; margin: 0 16px 10px; }
+#helptext { flex: 1; overflow-y: auto; padding: 0 16px calc(28px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); overflow-wrap: break-word; }
+#helptext:focus-visible { outline-offset: -3px; }
+#helptext h3 { font-size: 18px; line-height: 1.25; margin: 24px 0 6px; }
+#helptext p { margin: 0 0 10px; }
+#helptext ul { margin: 0 0 10px; padding-left: 20px; }
+#helptext li + li { margin-top: 6px; }
+#helptext dl { margin: 0 0 10px; }
+#helptext dd { margin: 0; }
+.signs2 { display: grid; grid-template-columns: 40px 1fr; gap: 12px 10px; align-items: start; }
+.signs2 dt { display: grid; place-items: center; min-height: 24px; }
+.signs2 canvas { width: 30px; height: 30px; }
+.signs2 .rank { width: 26px; height: 26px; }
+.signs2 button { width: 40px; min-height: 40px; flex: none; pointer-events: none; }
+.signs2.chips { grid-template-columns: 52px 1fr; }
+.signs2 .values { margin: 0; }
+.signs2 .values button { width: 52px; padding: 0; }
+.texts dt { font-weight: 600; }
+.texts dd + dt { margin-top: 10px; }
