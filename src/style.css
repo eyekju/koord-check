@@ -32,7 +32,10 @@ button:disabled { background: #e6ebe8; border-color: var(--line); color: var(--q
 .row button.hemi, .row span:first-child { text-align: left; }
 .row button.empty { border-color: #7fa896; }
 /* Quadrat, so hoch wie beide Zeilen */
-#waypoint { flex: none; width: 96px; height: 96px; padding: 0; display: grid; place-items: center; background: #fff; border-color: #fff; color: var(--fir); border-radius: 10px; }
+#waypoint { --face: #1c6a4c; flex: none; width: 96px; height: 96px; padding: 0; display: grid; align-content: center; justify-items: center; gap: 4px; background: var(--face); border-color: #fff; color: #fff; border-radius: 10px; font-size: 15px; line-height: 1.1; }
+#waypoint:active { --face: #0a3525; }
+/* Abstand zwischen Fadenkreuz und Stift */
+#waypoint .gap { fill: var(--face); stroke: var(--face); stroke-width: 4; }
 .row button.open { background: #fff; color: var(--fir); }
 .sign :focus-visible { outline-color: #fff; }
 .row button.calc { font-size: .68em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px; }
