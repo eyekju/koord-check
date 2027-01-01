@@ -1,6 +1,7 @@
 import L from 'leaflet';
 
 const OSM = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende';
+const SWISSTOPO = '© <a href="https://www.swisstopo.admin.ch">swisstopo</a>';
 
 interface Def { name: string; url: string; max: number; attribution: string; sub?: string }
 
@@ -13,7 +14,12 @@ export const LAYERS: Def[] = [
   {
     name: 'Landeskarte Schweiz', max: 19,
     url: 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg',
-    attribution: '© <a href="https://www.swisstopo.admin.ch">swisstopo</a>',
+    attribution: SWISSTOPO,
+  },
+  {
+    name: 'Luftbild Schweiz', max: 20,
+    url: 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg',
+    attribution: SWISSTOPO,
   },
 ];
 
