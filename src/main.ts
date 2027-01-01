@@ -35,6 +35,9 @@ let coord: Coord = START;
 let slot = 4;
 let layer = 0;
 let fix: Fix | null = null;
+/** Von Hand gesetzt: passt, abgesucht oder ausgeblendet. Schlüssel ist die ganze Koordinate. */
+type Mark = 'fits' | 'searched' | 'hidden';
+let marks: Record<string, Mark> = {};
 /** Variable, für die gerade die Lösung gewählt wird. */
 let solving = '';
 
@@ -46,10 +49,11 @@ function load(): void {
     const c = s.coord as Coord;
     if (c.slots.length === 15 && setSlot(c, 0, c.slots[0])) coord = setSlot(c, 0, c.slots[0])!;
     if (LAYERS[s.layer]) layer = s.layer;
+    for (const [k, v] of Object.entries(s.marks ?? {})) if (v === 'fits' || v === 'searched' || v === 'hidden') marks[k] = v;
   } catch { /* ohne Speicher starten */ }
 }
 function save(): void {
-  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer })); } catch { /* privat surfen */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks })); } catch { /* privat surfen */ }
 }
 
 let toastTimer = 0;
@@ -63,18 +67,19 @@ function toast(text: string): void {
 
 // ---------- Ändern und rückgängig machen ----------
 
-const past: Coord[] = [];
+const past: { coord: Coord; marks: Record<string, Mark> }[] = [];
 let lastTag = '';
 let lastTime = 0;
 
 /** Jede Änderung läuft hier durch. Gleiche tags kurz nacheinander (ein Ziehen) sind ein Schritt. */
-function update(next: Coord, tag = ''): void {
+function update(next: Coord, tag = '', nextMarks = marks): void {
   const now = Date.now();
-  if (!tag || tag !== lastTag || now - lastTime > 800) past.push(coord);
+  if (!tag || tag !== lastTag || now - lastTime > 800) past.push({ coord, marks });
   if (past.length > 50) past.shift();
   lastTag = tag;
   lastTime = now;
   coord = next;
+  marks = nextMarks;
   save();
   closeConfirm();
   paintUndo();
@@ -84,7 +89,7 @@ function undo(): void {
   const old = past.pop();
   if (!old) return;
   lastTag = '';
-  coord = old;
+  ({ coord, marks } = old);
   solving = '';
   save();
   closeConfirm();
@@ -110,8 +115,8 @@ function confirmChange(text: string): void {
 }
 
 /** Ersetzt die ganze Koordinate und fragt nach. */
-function replace(next: Coord, message: string): void {
-  update(next);
+function replace(next: Coord, message: string, nextMarks = marks): void {
+  update(next, '', nextMarks);
   solving = '';
   renderView();
   confirmChange(message);
@@ -273,7 +278,7 @@ async function withLocation(b: HTMLButtonElement, done: (f: Fix) => void): Promi
   b.disabled = false;
 }
 
-$('reset').addEventListener('click', () => { slot = 4; replace(START, 'Eingabe zurückgesetzt'); });
+$('reset').addEventListener('click', () => { slot = 4; replace(START, 'Eingabe zurückgesetzt', {}); });
 
 $('locate').addEventListener('click', () => withLocation($('locate'), (f) =>
   replace(fromDecimal(f.lat, f.lon), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`)));
@@ -307,12 +312,30 @@ let openVar = '';
 
 // ---------- Bewertung ----------
 
-let ratings = new Map<string, Rating>();
+let ratings = new Map<string, Omit<Rating, 'rank'>>();
 let rateState: 'busy' | 'done' | 'failed' | 'far' = 'busy';
 let running: AbortController | null = null;
 let rateTimer = 0;
 const keyOf = (p: Point) => p.digits.join('');
-const levelOf = (p: Point): Level => ratings.get(keyOf(p))?.level ?? 'none';
+const markOf = (p: Point): Mark | undefined => marks[coord.ns + coord.ew + keyOf(p)];
+/** Rechnung plus eigene Korrektur. */
+function ratingOf(p: Point): Omit<Rating, 'rank'> | null {
+  const r = ratings.get(keyOf(p)) ?? null;
+  return markOf(p) === 'fits' ? { score: (r?.score ?? 0) + 20, level: 'good', reasons: ['von dir bestätigt'] } : r;
+}
+const levelOf = (p: Point): Level => ratingOf(p)?.level ?? 'none';
+/** Ausgeblendetes und Abgesuchtes zählt nicht mit, der nächstbeste Punkt rückt nach. */
+const ranks = (): number[] => rankBest(found.map((p) => (markOf(p) === 'hidden' || markOf(p) === 'searched' ? null : ratingOf(p))), spread(found)).map((r) => r.rank);
+
+function setMark(p: Point, m: Mark): void {
+  const k = coord.ns + coord.ew + keyOf(p);
+  const next = { ...marks };
+  if (next[k] === m) delete next[k]; else next[k] = m;
+  update(coord, '', next);
+  if (next[k] === 'hidden') chosen = null;
+  drawDots();
+  renderDetail();
+}
 const spread = (list: Point[]) => { const b = boxOf(list, 0); return distance({ lat: b.s, lon: b.w }, { lat: b.n, lon: b.e }); };
 
 /** Kurz warten, damit ein Ziehen über die Ziffern nicht viele Abfragen auslöst. */
@@ -350,7 +373,7 @@ async function runRating(): Promise<void> {
       const r = rate(p, features, steep[i]);
       return fix ? addDistance(r, far[i], nearest) : r;
     });
-    ratings = new Map(rankBest(list, spread(all)).map((r, i) => [keyOf(all[i]), r]));
+    ratings = new Map(list.flatMap((r, i) => (r ? [[keyOf(all[i]), r] as const] : [])));
     rateState = 'done';
   } catch {
     if (mine.signal.aborted) return;
@@ -382,17 +405,23 @@ function drawDots(): void {
   // Gute Treffer zuletzt zeichnen, damit sie bei engen Punkten oben liegen.
   const order: Level[] = ['none', 'bad', 'ok', 'good'];
   for (const p of [...found].sort((x, y) => order.indexOf(levelOf(x)) - order.indexOf(levelOf(y)))) {
-    if (p === chosen) continue;
+    const mark = markOf(p);
+    if (p === chosen || mark === 'hidden') continue;
+    if (mark === 'searched') {
+      L.circleMarker([p.lat, p.lon], { radius: size, color: '#333', weight: 2, fillColor: '#fff', fillOpacity: 0.9, interactive: false }).addTo(dots);
+      continue;
+    }
     L.circleMarker([p.lat, p.lon], { radius: size, color: '#fff', weight: 2, fillColor: COLOR[levelOf(p)], fillOpacity: 1, interactive: false }).addTo(dots);
   }
   if (chosen) {
     L.circleMarker([chosen.lat, chosen.lon], { radius: 15, color: '#fff', weight: 3, fillColor: '#111', fillOpacity: 1, interactive: false }).addTo(dots);
-    L.circleMarker([chosen.lat, chosen.lon], { radius: 8, stroke: false, fillColor: COLOR[levelOf(chosen)], fillOpacity: 1, interactive: false }).addTo(dots);
+    L.circleMarker([chosen.lat, chosen.lon], { radius: 8, stroke: false, fillColor: markOf(chosen) === 'searched' ? '#fff' : COLOR[levelOf(chosen)], fillOpacity: 1, interactive: false }).addTo(dots);
   }
-  for (const p of found) {
-    const r = ratings.get(keyOf(p));
-    if (!r?.rank) continue;
-    const icon = L.divIcon({ className: `rank ${r.level}${p === chosen ? ' chosen' : ''}`, html: String(r.rank), iconSize: [26, 26] });
+  const order3 = ranks();
+  for (const [i, p] of found.entries()) {
+    const rank = order3[i];
+    if (!rank) continue;
+    const icon = L.divIcon({ className: `rank ${levelOf(p)}${p === chosen ? ' chosen' : ''}`, html: String(rank), iconSize: [26, 26] });
     L.marker([p.lat, p.lon], { icon, interactive: false, keyboard: false }).addTo(dots);
   }
 }
@@ -414,7 +443,7 @@ function legend(level: Level, text: string): HTMLElement {
   return e;
 }
 
-function why(r: Rating): HTMLElement {
+function why(r: Omit<Rating, 'rank'>): HTMLElement {
   const e = make('div', '', 'why');
   e.append(legend(r.level, `${WORD[r.level]}: ${r.reasons.join(', ')}`));
   return e;
@@ -434,8 +463,14 @@ function rateInfo(): HTMLElement[] {
   if (rateState === 'far') return [make('span', fix ? 'Zu weit verstreut für eine Bewertung' : 'Weit verstreut: «Ich» antippen, dann bewerte ich die nächsten')];
   const box = make('div', '', 'levels');
   for (const l of ['good', 'ok', 'bad', 'none'] as Level[]) {
-    const n = found.filter((p) => levelOf(p) === l).length;
+    const n = found.filter((p) => levelOf(p) === l && markOf(p) !== 'hidden' && markOf(p) !== 'searched').length;
     if (n) box.append(legend(l, `${n} ${WORD[l]}`));
+  }
+  const searched = found.filter((p) => markOf(p) === 'searched').length;
+  if (searched) {
+    const e = legend('none', `${searched} abgesucht`);
+    e.classList.add('searched');
+    box.append(e);
   }
   const tight = found.length > 3 && spread(found) < TIGHT;
   return tight ? [box, make('span', 'Alles so nah beisammen, dass du vor Ort suchen musst')] : [box];
@@ -452,22 +487,42 @@ function keepVisible(): void {
   if (chosen && map?.getZoom() !== undefined) map.panInside([chosen.lat, chosen.lon], { padding: [30, 40], animate: false });
 }
 
+function showHidden(): void {
+  const next = { ...marks };
+  for (const p of found) if (markOf(p) === 'hidden') delete next[coord.ns + coord.ew + keyOf(p)];
+  update(coord, '', next);
+  drawDots();
+  renderDetail();
+}
+
 function fillDetail(): void {
   const d = $('bardetail');
   if (!chosen) {
     d.replaceChildren(make('b', found.length === 1 ? '1 möglicher Punkt' : `${found.length} mögliche Punkte`), ...rateInfo());
+    const hidden = found.filter((p) => markOf(p) === 'hidden').length;
+    if (hidden) d.prepend(button(`Ausgeblendete (${hidden})`, showHidden, 'aside'));
     return;
   }
   const f = format(coord, chosen.digits);
-  const r = ratings.get(keyOf(chosen));
+  const r = ratingOf(chosen);
+  const mark = markOf(chosen);
   const info = [Object.entries(chosen.from[0]).map(([k, v]) => `${k}=${v}`).join(', ')];
   if (chosen.from.length > 1) info[0] += ` (und ${chosen.from.length - 1} weitere Varianten)`;
   if (fix) info.push(`${formatDistance(distance(fix, chosen))} von dir`);
   d.replaceChildren(make('b', `${f.north} ${f.east}`), make('span', info.filter(Boolean).join(' · ')));
-  if (rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
-  else if (rateState === 'failed') d.append(retry());
+  if (mark === 'searched') d.append(make('div', 'Abgesucht, nichts gefunden', 'why'));
+  else if (mark !== 'fits' && rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
+  else if (mark !== 'fits' && rateState === 'failed') d.append(retry());
   else if (r && r.level !== 'none') d.append(why(r));
   if (usedVars(coord.slots).length === 0) return;
+  const point = chosen;
+  const row = make('div', '', 'marks');
+  for (const [m, text] of [['fits', 'Passt'], ['searched', 'Abgesucht'], ['hidden', 'Ausblenden']] as [Mark, string][]) {
+    const b = button(text, () => setMark(point, m));
+    if (m !== 'hidden') b.setAttribute('aria-pressed', String(mark === m));
+    row.append(b);
+  }
+  d.append(row);
   const { digits } = chosen;
   d.prepend(button('Lösung', () => {
     replace({ ...coord, slots: digits.map(String), vars: {} }, 'Lösung übernommen, Variablen entfernt');
@@ -529,6 +584,7 @@ function showMap(): void {
       let best: Point | null = null;
       let near = 28;
       for (const p of found) {
+        if (markOf(p) === 'hidden') continue;
         const d = map!.latLngToContainerPoint([p.lat, p.lon]).distanceTo(e.containerPoint);
         if (d < near) { near = d; best = p; }
       }
