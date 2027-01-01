@@ -1,6 +1,6 @@
 // Steilheit aus Kartenkacheln: in der Schweiz die Hangneigungsklassen von swisstopo,
 // sonst das weltweite Höhenmodell (Terrarium), das nur grobe Hänge erkennt.
-import type { LatLon, Steep } from './rate';
+import { around, zoneOf, type LatLon, type Steep, type Zone } from './rate';
 
 const SWISS = (z: number, x: number, y: number) =>
   `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.hangneigung-ueber_30/default/current/3857/${z}/${x}/${y}.png`;
@@ -74,4 +74,19 @@ async function world(p: LatLon): Promise<Steep> {
 
 export async function steepness(p: LatLon): Promise<Steep> {
   return (inSwissBox(p) ? await swiss(p) : null) ?? world(p);
+}
+
+// Moore und Auen von nationaler Bedeutung: In OpenStreetMap fehlen viele davon.
+const BIOTOPES = ['flachmoore', 'hochmoore', 'auen'];
+const BIOTOPE = (name: string, x: number, y: number) =>
+  `https://wmts.geo.admin.ch/1.0.0/ch.bafu.bundesinventare-${name}/default/current/3857/16/${x}/${y}.png`;
+
+export async function biotope(p: LatLon): Promise<Zone> {
+  if (!inSwissBox(p)) return 'out';
+  const hits = await Promise.all(around(p).map(async (s) => {
+    const t = locate(s, 16);
+    const all = await Promise.all(BIOTOPES.map((b) => pixels(BIOTOPE(b, t.x, t.y))));
+    return all.some((d) => d !== null && d.data[(t.py * 256 + t.px) * 4 + 3] >= 128);
+  }));
+  return zoneOf(hits);
 }

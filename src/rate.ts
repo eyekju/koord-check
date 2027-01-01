@@ -4,7 +4,7 @@ export interface LatLon { lat: number; lon: number }
 export type Level = 'good' | 'ok' | 'bad' | 'none';
 export interface Rating { score: number; level: Level; reasons: string[]; rank: number }
 
-type Kind = 'path' | 'road' | 'motorway' | 'rail' | 'pier' | 'water' | 'stream' | 'cliff' | 'building' | 'military';
+type Kind = 'path' | 'road' | 'motorway' | 'rail' | 'pier' | 'water' | 'stream' | 'cliff' | 'building' | 'roof' | 'military' | 'reserve';
 export interface Feature {
   kind: Kind;
   name: string;
@@ -13,14 +13,18 @@ export interface Feature {
   lines: LatLon[][];
 }
 
+/** Lage zu einer Fläche: mitten drin, knapp an der Grenze (innen oder aussen) oder nicht dort. */
+export type Zone = 'in' | 'edge' | 'out';
+
 /** Steilheit an einem Punkt: cliff ab etwa 50 Grad, sheer 40 bis 50, steep 35 bis 40. */
 export type Steep = 'cliff' | 'sheer' | 'steep' | 'flat' | 'unknown';
 
 // Startwerte aus dem Plan. Sie sind Annahmen, bis echte Caches zum Eichen da sind.
-export const LIMITS = { near: 15, far: 50, shore: 5, cliff: 8, rail: 8, motorway: 15, lane: 3, bridge: 8, stream: 4 };
+// edge: So ungenau sind Koordinaten und Kartenränder zusammen etwa.
+export const LIMITS = { edge: 3, near: 15, far: 50, shore: 5, cliff: 8, rail: 8, motorway: 15, lane: 3, bridge: 8, stream: 4 };
 const POINTS = {
   near: 3, far: 1.5, lane: 1, water: -6, shore: -2, cliff: -6, sheer: -3, steep: -1,
-  building: -3, rail: -6, motorway: -6, military: -6,
+  building: -6, reserve: -6, rail: -6, motorway: -6, military: -6,
 };
 const GOOD = 2;
 const BAD = -1;
@@ -45,7 +49,11 @@ function classify(t: Record<string, string>): { kind: Kind; name: string } | nul
   }
   if (t.man_made === 'pier') return { kind: 'pier', name: 'Steg' };
   if (t.railway) return under ? null : { kind: 'rail', name: 'Gleis' };
-  if (t.building) return t.building === 'no' ? null : { kind: 'building', name: 'Gebäude' };
+  if (t.building) {
+    if (under || t.location === 'underground' || /^(no|ruins|bridge)$/.test(t.building)) return null;
+    // Unter einem Dach, etwa beim Rastplatz, kann man suchen.
+    return t.building === 'roof' ? { kind: 'roof', name: 'Dach' } : { kind: 'building', name: 'Gebäude' };
+  }
   if (t.natural === 'cliff') return { kind: 'cliff', name: 'Felswand' };
   if (under) return null;
   if (t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir') return { kind: 'water', name: 'Wasser' };
@@ -54,17 +62,29 @@ function classify(t: Record<string, string>): { kind: Kind; name: string } | nul
   return null;
 }
 
+/** Grosse Parks und Landschaftsschutz: dort sind Caches üblich. Auch die Abfrage lässt sie weg. */
+export const PARK = 'naturpark|parc naturel|parco natur|biosph|landschaftsschutz|arch.olog';
+function isReserve(t: Record<string, string>): boolean {
+  if (t.leisure !== 'nature_reserve' && !/^(protected_area|national_park)$/.test(t.boundary ?? '')) return false;
+  // Klassen 1 bis 4 sind Naturschutz im engen Sinn. In der Schweiz fehlt die Klasse meistens.
+  return (!t.protect_class || /^[1-4][ab]?$/.test(t.protect_class)) && !new RegExp(PARK, 'i').test(`${t.name ?? ''} ${t.protection_title ?? ''}`);
+}
+
 export function readOverpass(json: { elements?: Element[] }): Feature[] {
   const out: Feature[] = [];
   const seen = new Set<string>();
   for (const e of json.elements ?? []) {
     const key = e.type + e.id;
     const c = classify(e.tags ?? {});
-    if (!c || seen.has(key)) continue;
+    const reserve = isReserve(e.tags ?? {});
+    if (!(c || reserve) || seen.has(key)) continue;
     seen.add(key);
     const raw = e.type === 'relation' ? (e.members ?? []).filter((m) => m.type === 'way').map((m) => m.geometry ?? []) : [e.geometry ?? []];
     const lines = raw.map((l) => l.filter((p): p is LatLon => p !== null)).filter((l) => l.length > 1);
-    if (lines.length) out.push({ ...c, bridge: !!e.tags?.bridge && e.tags.bridge !== 'no', lines });
+    if (!lines.length) continue;
+    if (c) out.push({ ...c, bridge: !!e.tags?.bridge && e.tags.bridge !== 'no', lines });
+    // Ein See oder Ried kann zugleich Schutzgebiet sein.
+    if (reserve) out.push({ kind: 'reserve', name: 'Naturschutzgebiet', bridge: false, lines });
   }
   return out;
 }
@@ -101,9 +121,30 @@ function inside(p: LatLon, lines: LatLon[][]): boolean {
   return odd;
 }
 
+/** Der Punkt selbst und acht Stellen rundherum, so weit wie die Koordinate daneben liegen kann. */
+export function around(p: LatLon, metres = LIMITS.edge): LatLon[] {
+  const k = M * Math.cos((p.lat * Math.PI) / 180);
+  return [p, ...Array.from({ length: 8 }, (_, i) => ({
+    lat: p.lat + (metres * Math.sin((i * Math.PI) / 4)) / M, lon: p.lon + (metres * Math.cos((i * Math.PI) / 4)) / k,
+  }))];
+}
+export const zoneOf = (hits: boolean[]): Zone => (hits.every(Boolean) ? 'in' : hits.some(Boolean) ? 'edge' : 'out');
+
+/** Alle Flächen zusammen: Die Wand zwischen zwei Reihenhäusern ist kein Rand. */
+function zone(p: LatLon, areas: Feature[]): Zone {
+  const spots = around(p);
+  const hits = spots.map(() => false);
+  for (const f of areas) {
+    if (toLines(p, f.lines) > LIMITS.edge) {
+      if (inside(p, f.lines)) return 'in';
+    } else spots.forEach((s, i) => { hits[i] ||= inside(s, f.lines); });
+  }
+  return zoneOf(hits);
+}
+
 // ---------- Bewertung ----------
 
-export function rate(p: LatLon, features: Feature[], steep: Steep): Omit<Rating, 'rank'> {
+export function rate(p: LatLon, features: Feature[], steep: Steep, nature: Zone = 'out'): Omit<Rating, 'rank'> {
   const reasons: string[] = [];
   let score = 0;
   const near = (kinds: Kind[], only: (f: Feature) => boolean = () => true) => {
@@ -140,7 +181,16 @@ export function rate(p: LatLon, features: Feature[], steep: Steep): Omit<Rating,
   if (steep === 'cliff' || near(['cliff']).d <= LIMITS.cliff) { score += POINTS.cliff; reasons.push('Felswand'); }
   else if (steep === 'sheer') { score += POINTS.sheer; reasons.push('sehr steil'); }
   else if (steep === 'steep') { score += POINTS.steep; reasons.push('steil'); }
-  if (within('building')) { score += POINTS.building; reasons.push('im Gebäude'); }
+  // Am Rand kann die richtige Stelle gleich daneben sein: nie grün, aber auch nicht ausgeschlossen.
+  const edge = (reason: string) => { score -= score >= GOOD ? 1.5 : 0.5; reasons.push(reason); };
+  const only = (kind: Kind) => features.filter((f) => f.kind === kind);
+  const house = zone(p, only('building'));
+  if (house === 'in') { score += POINTS.building; reasons.push('im Gebäude'); }
+  else if (house === 'edge') edge('direkt am Gebäude');
+  else if (within('roof')) edge('unter einem Dach');
+  const reserve = nature === 'in' ? 'in' : zone(p, only('reserve'));
+  if (reserve === 'in') { score += POINTS.reserve; reasons.push('im Naturschutzgebiet'); }
+  else if (reserve === 'edge' || nature === 'edge') edge('am Rand eines Naturschutzgebiets');
   if (near(['rail']).d <= LIMITS.rail) { score += POINTS.rail; reasons.push('auf Gleisen'); }
   if (near(['motorway']).d <= LIMITS.motorway) { score += POINTS.motorway; reasons.push('auf Autobahn'); }
   if (within('military')) { score += POINTS.military; reasons.push('Militärgelände'); }

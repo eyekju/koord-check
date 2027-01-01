@@ -61,6 +61,40 @@ describe('Bewertung', () => {
   });
 });
 
+describe('Ungenaue Koordinaten', () => {
+  const reserve = (tags: Record<string, string>) => way(tags, ...square(50));
+  it('ein Haus am Weg ist rot, sein Rand innen und aussen gelb, daneben grün', () => {
+    const house = way({ building: 'house' }, [-6, 2], [6, 2], [6, 14], [-6, 14], [-6, 2]);
+    expect(check(at(0, 8), [path, house])).toMatchObject({ level: 'bad' });
+    for (const y of [1, 3, 12.5, 16]) expect(check(at(0, y), [path, house])).toMatchObject({ level: 'ok', reasons: [expect.anything(), 'direkt am Gebäude'] });
+    expect(check(at(11, 8), [path, house]).level).toBe('good');
+  });
+  it('die Wand zwischen Reihenhäusern ist kein Rand, ein Dach ist nur möglich', () => {
+    const row = [way({ building: 'yes' }, [-10, 2], [0, 2], [0, 12], [-10, 12], [-10, 2]), way({ building: 'yes' }, [0, 2], [10, 2], [10, 12], [0, 12], [0, 2])];
+    expect(check(at(0.1, 7), [path, ...row]).level).toBe('bad');
+    expect(check(at(0, 5), [path, way({ building: 'roof' }, ...square(20))])).toMatchObject({ level: 'ok' });
+    expect(check(at(0, 5), [path, way({ building: 'garage', layer: '-1' }, ...square(20))]).level).toBe('good');
+  });
+  it('Naturschutzgebiet ist rot, am Rand gelb, auch wenn es zugleich See ist', () => {
+    for (const t of [{ leisure: 'nature_reserve' }, { boundary: 'protected_area' }, { boundary: 'national_park', protect_class: '1a' }] as Record<string, string>[]) {
+      expect(check(at(0, 5), [path, reserve(t)])).toMatchObject({ level: 'bad', reasons: [expect.anything(), 'im Naturschutzgebiet'] });
+    }
+    expect(check(at(49, 5), [path, reserve({ leisure: 'nature_reserve' })]).level).toBe('ok');
+    expect(check(at(51, 5), [path, reserve({ leisure: 'nature_reserve' })]).level).toBe('ok');
+    expect(check(at(60, 5), [path, reserve({ leisure: 'nature_reserve' })]).level).toBe('good');
+    expect(check(at(0, 5), [reserve({ leisure: 'nature_reserve', natural: 'water' })]).reasons).toEqual(expect.arrayContaining(['im Wasser', 'im Naturschutzgebiet']));
+  });
+  it('Naturparks und Landschaftsschutz zählen nicht als Naturschutzgebiet', () => {
+    expect(check(at(0, 5), [path, reserve({ boundary: 'protected_area', protection_title: 'Regionaler Naturpark' })]).level).toBe('good');
+    expect(check(at(0, 5), [path, reserve({ leisure: 'nature_reserve', protect_class: '5' })]).level).toBe('good');
+  });
+  it('amtliche Moore und Auen zählen gleich', () => {
+    const f = readOverpass({ elements: [path] as never });
+    expect(rate(at(0, 5), f, 'flat', 'in').level).toBe('bad');
+    expect(rate(at(0, 5), f, 'flat', 'edge').level).toBe('ok');
+  });
+});
+
 describe('Abfrage', () => {
   it('teilt verstreute Punkte in Gruppen und lädt enge zusammen', () => {
     expect(groups([at(0, 0), at(900, 900)], null)).toHaveLength(1);

@@ -1,6 +1,6 @@
 // Holt Wege, Wasser, Gebäude usw. rund um die Punkte aus OpenStreetMap.
 import { distance } from './coords';
-import { readOverpass, type Feature, type LatLon } from './rate';
+import { PARK, readOverpass, type Feature, type LatLon } from './rate';
 
 // Beide Dienste erlauben die Nutzung durch fremde Apps ohne Schlüssel. Die Hauptinstanz
 // overpass-api.de ist für Werkzeuge der OSM-Mapper gedacht und bleibt deshalb weg.
@@ -33,16 +33,22 @@ export function groups<T extends LatLon>(points: T[], near: LatLon | null): T[][
   return near ? all.sort((a, b) => distance(near, a[0]) - distance(near, b[0])).slice(0, MAX_BOXES) : [];
 }
 
+const OPEN = `["protect_class"!~"^([5-9]|[1-9][0-9])$"]["name"!~"${PARK}",i]["protection_title"!~"${PARK}",i]`;
+const RESERVE = [`[leisure=nature_reserve]${OPEN}`, `[boundary=protected_area]${OPEN}`, `[boundary=national_park]${OPEN}`];
+
 export function query(boxes: Box[]): string {
   const part = (b: Box) => {
     const r = `(${[b.s, b.w, b.n, b.e].map((x) => x.toFixed(6)).join(',')})`;
+    // Erst alles im Ausschnitt holen und dann aussortieren: viel schneller als jede Art einzeln zu suchen.
     // Eine Fläche, die den ganzen Ausschnitt umschliesst, findet nur is_in.
     return `is_in(${((b.s + b.n) / 2).toFixed(6)},${((b.w + b.e) / 2).toFixed(6)})->.a;
-(way${r}[highway];way${r}[railway~"^(rail|light_rail|narrow_gauge|funicular)$"];way${r}[man_made=pier];
-way${r}[natural~"^(water|cliff)$"];relation${r}[natural=water];way${r}[waterway~"^(river|canal|riverbank)$"];relation${r}[waterway=riverbank];
-way${r}[landuse~"^(reservoir|military)$"];relation${r}[landuse~"^(reservoir|military)$"];
-way${r}[building];relation${r}[building];
-way(pivot.a)[natural=water];relation(pivot.a)[natural=water];way(pivot.a)[landuse=military];relation(pivot.a)[landuse=military];
+way${r}->.w;relation${r}->.q;way(pivot.a)->.x;relation(pivot.a)->.y;
+(way.w[highway];way.w[railway~"^(rail|light_rail|narrow_gauge|funicular)$"];way.w[man_made=pier];
+way.w[natural~"^(water|cliff)$"];relation.q[natural=water];way.w[waterway~"^(river|canal|riverbank)$"];relation.q[waterway=riverbank];
+way.w[landuse~"^(reservoir|military)$"];relation.q[landuse~"^(reservoir|military)$"];
+way.w[building];relation.q[building];
+way.x[natural=water];relation.y[natural=water];way.x[landuse=military];relation.y[landuse=military];
+${RESERVE.map((f) => `way.w${f};relation.q${f};way.x${f};relation.y${f};`).join('\n')}
 )->.r;way.r;out tags geom qt;relation.r;out body geom qt;`;
   };
   return `[out:json][timeout:25][maxsize:134217728];\n${boxes.map(part).join('\n')}`;

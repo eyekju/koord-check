@@ -11,4 +11,4 @@ Eingabe: `N 47° 12.3A5 E 008° 32.1(A+2)3`. Gleiche Buchstaben gehören zusamme
 
 Umkreis (`src/limit.ts`): Punkte ausserhalb eines Abstands zur Basis oder zum Standort fallen weg. Daraus folgt, welche Ergebnisse und Werte noch möglich sind.
 
-Bewertung (`src/rate.ts`): Wege, Wasser, Gebäude, Gleise usw. kommen über Overpass aus OpenStreetMap, die Steilheit in der Schweiz aus den Hangneigungsklassen von swisstopo, sonst aus dem groben weltweiten Höhenmodell. Die Grenzwerte stehen oben in der Datei und sind Annahmen. Für viele öffentliche Nutzer braucht es einen eigenen Overpass-Server.
+Bewertung (`src/rate.ts`): Wege, Wasser, Gebäude, Gleise usw. kommen über Overpass aus OpenStreetMap, die Steilheit in der Schweiz aus den Hangneigungsklassen von swisstopo, sonst aus dem groben weltweiten Höhenmodell. Naturschutzgebiete kommen aus OpenStreetMap, dazu Flachmoore, Hochmoore und Auen aus den Bundesinventaren. Weil Koordinaten ungenau sein können, gilt 3 m um eine Hauswand oder Schutzgebietsgrenze eine mildere Stufe. Die Grenzwerte stehen oben in der Datei und sind Annahmen. Für viele öffentliche Nutzer braucht es einen eigenen Overpass-Server.
