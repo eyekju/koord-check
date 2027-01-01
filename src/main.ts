@@ -92,6 +92,7 @@ interface State { coord: Coord; marks: Record<string, Mark>; setup: Setup; mode:
 const state = (): State => ({ coord, marks, setup, mode, name });
 function setState(s: State): void {
   ({ coord, marks, setup, mode, name } = s);
+  turning = -1;
   slot = SYSTEMS[coord.sys].first;
   solving = '';
   range = null;
@@ -162,7 +163,9 @@ function undo(): void {
   const old = past.pop();
   if (!old) return;
   lastTag = '';
+  const same = old.coord.sys === coord.sys ? slot : -1;
   setState(old);
+  if (same >= 0) slot = same; // die Änderung bleibt vor Augen
   save();
   closeConfirm();
   paintUndo();
@@ -381,6 +384,11 @@ function textInput(id: string, label: string, value: string): HTMLInputElement {
   return input;
 }
 
+/** Stelle, bei der der Schalter «Variable» an ist, aber noch nichts gespeichert. */
+let turning = -1;
+/** Ziffern, die vor einer Variable dort standen, für das Ausschalten. Gilt nur für die Koordinate, in der sie gesetzt wurde. */
+const digitBefore = new Map<number, string>();
+
 function renderEditor(): void {
   if (mode === 'calc') { renderCalcEditor(); return; }
   if (blockAt(coord, slot)) slot = coord.slots.findIndex((_, i) => !blockAt(coord, i));
@@ -401,9 +409,23 @@ function renderEditor(): void {
     b.setAttribute('aria-pressed', String(now === String(d)));
     keys.append(b);
   }
-  const form = make('form', '', 'varrow') as HTMLFormElement;
-  const label = make('label', 'Variable') as HTMLLabelElement;
-  label.htmlFor = 'letter';
+  if (turning !== slot) turning = -1;
+  const on = isVar || turning === slot;
+  const row = make('div', '', 'varrow');
+  const toggle = button('', () => {
+    if (!isVar) { turning = on ? -1 : slot; renderInput(); return; }
+    // Zurück zur früheren Ziffer, sonst zur ersten möglichen.
+    const digit = digitBefore.get(slot) ?? String(coord.vars[now][0] ?? 0);
+    update(setSlot(coord, slot, digit)!);
+    renderInput();
+    toast(`${slotName(slot, coord)}: wieder fest auf ${digit}`);
+  }, 'toggle');
+  toggle.setAttribute('role', 'switch');
+  toggle.setAttribute('aria-checked', String(on));
+  toggle.append(make('span', 'Variable'), make('i'));
+  row.append(toggle);
+  if (!on) { $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, row); return; }
+  const form = make('form') as HTMLFormElement;
   const input = textInput('letter', 'Buchstabe der Variable', isVar ? now : freeLetter(coord));
   input.maxLength = 1;
   input.addEventListener('focus', () => input.select());
@@ -416,15 +438,18 @@ function renderEditor(): void {
     hint.textContent = n !== now && usedVars(coord).includes(n) ? `${n} gibt es schon. Alle Stellen mit ${n} haben dieselbe Ziffer.` : '';
   };
   input.addEventListener('input', check);
-  form.append(label, input, ok);
+  form.append(input, ok);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!/^[A-Z]$/i.test(input.value)) { toast('Bitte einen Buchstaben von A bis Z eintragen'); return; }
+    if (!isVar) digitBefore.set(slot, now);
     update(setSlot(coord, slot, input.value)!);
+    turning = -1;
     renderInput();
   });
   check();
-  $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, form, hint);
+  row.append(form);
+  $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, row, hint);
 }
 
 function renderCalcEditor(): void {
@@ -692,6 +717,7 @@ function newWaypoint(next: Coord, message: string, wish: Mode): void {
   // Mit offenen Stellen bleibt die Basis, meist ist es das Listing von vorher. Weit weg gehört sie zu einem anderen Cache.
   const base = ready ? { lat: at.lat, lon: at.lon } : setup.base && distance(setup.base, at) < 50000 ? setup.base : null;
   allVars = open;
+  digitBefore.clear();
   $<HTMLDialogElement>('sheet').close();
   replace(next, message, { marks: {}, name: '', mode: next.blocks.length ? 'calc' : open ? 'vars' : wish, setup: { ...setup, base, around: 'off' } });
   const first = next.slots.findIndex((t) => !/\d/.test(t));
@@ -776,6 +802,7 @@ function againSection(): HTMLElement {
     slot = SYSTEMS.gmm.first;
     range = null;
     solving = '';
+    digitBefore.clear();
     allVars = false;
     renderInput();
     openPlan();
@@ -934,6 +961,7 @@ function loadSection(): HTMLElement[] {
         const old = readState(s.state);
         if (!old) { toast('Dieser Stand ist nicht mehr lesbar'); return; }
         sheet.close();
+        digitBefore.clear();
         allVars = true;
         slot = SYSTEMS[old.coord.sys].first;
         replace(old.coord, `«${s.name}» geladen`, { ...old, name: s.name });

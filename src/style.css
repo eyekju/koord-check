@@ -101,9 +101,18 @@ h2 { font-size: 16px; margin: 20px 0 8px; }
 .saved b { display: block; overflow-wrap: anywhere; }
 .saved span { font-weight: 500; font-size: 14px; color: var(--quiet); }
 .danger { background: #b00020; border-color: #b00020; color: #fff; }
-.varrow { display: grid; grid-template-columns: auto 64px 1fr; align-items: center; gap: 10px; margin-top: 12px; }
-.varrow label, .sizerow label { font-weight: 600; }
-.varrow input { text-align: center; text-transform: uppercase; font-size: 20px; font-weight: 700; }
+.varrow { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; min-height: 48px; }
+.varrow form { flex: 1 1 176px; display: grid; grid-template-columns: 56px 1fr; gap: 8px; }
+.varrow form button { padding: 0 8px; }
+.sizerow label { font-weight: 600; }
+.varrow input { padding: 0; text-align: center; text-transform: uppercase; font-size: 20px; font-weight: 700; }
+.toggle { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; }
+.toggle:active { background: none; }
+.toggle i { width: 52px; height: 30px; border-radius: 15px; background: #6d7f75; position: relative; transition: background .15s; }
+.toggle i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.toggle[aria-checked=true] i { background: var(--fir); }
+.toggle[aria-checked=true] i::after { transform: translateX(22px); }
+@media (prefers-reduced-motion: reduce) { .toggle i, .toggle i::after { transition: none; } }
 #calc { text-transform: uppercase; }
 #calc::placeholder { text-transform: none; }
 .hint:empty { display: none; }
