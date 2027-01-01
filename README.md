@@ -1,4 +1,4 @@
-# Koord-Check
+# Finalfinder
 
 Zeigt beim Geocachen alle Punkte, die mit offenen Stellen noch möglich sind.
 Reine Browser-App ohne Server. Karten kommen direkt von OpenStreetMap, OpenTopoMap, CyclOSM und swisstopo.
