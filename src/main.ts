@@ -15,7 +15,7 @@ import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './r
 import { COLOR, icon, shape } from './shape';
 import { strip } from './strip';
 import { SYSTEM_IDS, SYSTEMS, type LatLon, type SystemId } from './systems';
-import { steepness } from './terrain';
+import { biotope, steepness } from './terrain';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const make = (tag: string, text = '', cls = '') => {
@@ -436,9 +436,11 @@ async function runRating(): Promise<void> {
     return;
   }
   try {
-    const [features, steep] = await Promise.all([
+    const rated = (p: Point) => parts.length === 1 || parts.some((g) => g.includes(p));
+    const [features, steep, nature] = await Promise.all([
       loadFeatures(parts, mine.signal),
-      Promise.all(all.map((p) => (parts.length === 1 || parts.some((g) => g.includes(p)) ? steepness(p) : 'unknown' as const))),
+      Promise.all(all.map((p) => (rated(p) ? steepness(p) : 'unknown' as const))),
+      Promise.all(all.map((p) => (rated(p) ? biotope(p) : 'out' as const))),
     ]);
     if (mine.signal.aborted) return;
     const covered = new Set(parts.flat());
@@ -446,7 +448,7 @@ async function runRating(): Promise<void> {
     const nearest = Math.min(...far);
     const list = all.map((p, i) => {
       if (!covered.has(p)) return null;
-      const r = rate(p, features, steep[i]);
+      const r = rate(p, features, steep[i], nature[i]);
       return fix ? addDistance(r, far[i], nearest) : r;
     });
     ratings = new Map(list.flatMap((r, i) => (r ? [[keyOf(all[i]), r] as const] : [])));
@@ -527,6 +529,16 @@ function legend(level: Level, text: string, fill = COLOR[level]): HTMLElement {
   return e;
 }
 
+/** Erklärt die Nummern auf der Karte. */
+function rankLegend(): HTMLElement[] {
+  const all = ranks();
+  const top = found.flatMap((p, i) => (all[i] ? [{ rank: all[i], level: levelOf(p) }] : [])).sort((a, b) => a.rank - b.rank);
+  if (!top.length) return [];
+  const e = make('span', '', 'level ranks');
+  e.append(...top.map((t) => make('span', String(t.rank), `rank ${t.level}`)), top.length === 1 ? 'bester Treffer' : 'beste Treffer, 1 zuerst prüfen');
+  return [e];
+}
+
 function why(r: Omit<Rating, 'rank'>): HTMLElement {
   const e = make('div', '', 'why');
   e.append(legend(r.level, `${WORD[r.level]}: ${r.reasons.join(', ')}`));
@@ -555,6 +567,7 @@ function rateInfo(): HTMLElement[] {
     box.append(legend('none', `${searched} abgesucht`, '#fff'));
   }
   const tight = found.length > 3 && spread(found) < TIGHT;
+  box.append(...rankLegend());
   return tight ? [box, make('span', 'Alles so nah beisammen, dass du vor Ort suchen musst')] : [box];
 }
 
@@ -594,7 +607,11 @@ function fillDetail(): void {
   if (mark === 'searched') d.append(make('div', 'Abgesucht, nichts gefunden', 'why'));
   else if (mark !== 'fits' && rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
   else if (mark !== 'fits' && rateState === 'failed') d.append(retry());
-  else if (r && r.level !== 'none') d.append(why(r));
+  else if (r && r.level !== 'none') {
+    const rank = ranks()[found.indexOf(chosen)];
+    d.append(why(r));
+    if (rank) d.append(make('span', `Nummer ${rank} der besten Treffer`, 'why'));
+  }
   if (usedVars(coord.slots).length === 0) return;
   const point = chosen;
   const row = make('div', '', 'marks');

@@ -94,6 +94,9 @@ input, textarea { font: inherit; width: 100%; min-height: 48px; padding: 10px 12
 .aside ~ .levels { clear: both; }
 .rank { box-shadow: 0 0 0 1.5px var(--ink); background: #178f43; color: #fff; border: 2px solid #fff; border-radius: 50%; font-weight: 700; font-size: 14px; line-height: 22px; text-align: center; }
 .rank.ok { background: #ffc21a; color: #111; }
+.ranks { display: inline-flex; align-items: center; gap: 4px; }
+#bardetail .ranks .rank { width: 20px; height: 20px; font-size: 12px; line-height: 17px; border-width: 1.5px; color: #fff; }
+#bardetail .ranks .rank.ok { color: #111; }
 #barstrip:not(:empty) { margin-top: 10px; }
 #chips { display: flex; gap: 8px; margin-top: 10px; overflow-x: auto; }
 #chips button { flex: 1 0 auto; }
