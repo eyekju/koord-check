@@ -65,6 +65,7 @@ const USE = `
 </ul>
 <h3>4. Umkreis</h3>
 <p>Unter «Bearbeiten» legst du fest, wie weit der Cache höchstens entfernt ist, in Luftlinie um die Basis oder deinen Standort. Die Basis ist meist die Koordinate aus dem Listing. Punkte ausserhalb fallen weg.</p>
+<p>Sobald du unter «Bearbeiten» etwas änderst, erscheint «Übernehmen». Erst damit gilt die Änderung. Mit dem Kreuz verwirfst du sie.</p>
 <h3>5. Punkte zeigen</h3>
 <p>Der grosse Knopf unten öffnet die Karte. Die Knöpfe rechts wechseln die Karte, zeigen deinen Standort und machen den letzten Schritt rückgängig. Unten änderst du die Werte der Variablen, und «Eingabe» führt zurück.</p>
 <h3>6. Treffer markieren</h3>
@@ -78,7 +79,7 @@ const USE = `
 <h3>7. Speichern und laden</h3>
 <p>Unter «Bearbeiten» speicherst du den Stand mit einem Namen, zum Beispiel dem GC-Code, und lädst ihn dort wieder. Die Stände liegen nur in diesem Browser. Löschst du seine Daten, sind sie weg.</p>
 <h3>8. Als App installieren</h3>
-<p>Im Menü oben rechts auf «App installieren» tippen. Danach startet Finalfinder vom Startbildschirm und ohne Adresszeile.</p>
+<p>Tippe auf der ersten Seite oder im Menü oben rechts auf «App installieren». Danach startet Finalfinder vom Startbildschirm und ohne Adresszeile.</p>
 <p>Karten und Bewertung brauchen Internet.</p>`;
 
 const RING = `
