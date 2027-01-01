@@ -8,3 +8,5 @@ Reine Browser-App ohne Server. Karten kommen direkt von OpenStreetMap, OpenTopoM
 - `npm run build` schreibt die fertige Seite nach `dist/` (läuft in jedem Unterordner, der Standort braucht HTTPS)
 
 Eingabe: `N 47° 12.3A5 E 008° 32.1(A+2)3`. Gleiche Buchstaben gehören zusammen, `?` ist eine eigene Unbekannte, Rechnungen stehen in Klammern.
+
+Bewertung (`src/rate.ts`): Wege, Wasser, Gebäude, Gleise usw. kommen über Overpass aus OpenStreetMap, die Steilheit in der Schweiz aus den Hangneigungsklassen von swisstopo, sonst aus dem groben weltweiten Höhenmodell. Die Grenzwerte stehen oben in der Datei und sind Annahmen. Für viele öffentliche Nutzer braucht es einen eigenen Overpass-Server.

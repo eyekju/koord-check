@@ -1,0 +1,84 @@
+// Holt Wege, Wasser, Gebäude usw. rund um die Punkte aus OpenStreetMap.
+import { distance } from './coords';
+import { readOverpass, type Feature, type LatLon } from './rate';
+
+// Beide Dienste erlauben die Nutzung durch fremde Apps ohne Schlüssel. Die Hauptinstanz
+// overpass-api.de ist für Werkzeuge der OSM-Mapper gedacht und bleibt deshalb weg.
+const SERVERS = ['https://ovp.dresel.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const MARGIN = 60;
+const MAX_BOXES = 16;
+
+export interface Box { s: number; w: number; n: number; e: number }
+
+export function boxOf(points: LatLon[], margin = MARGIN): Box {
+  const lat = points.map((p) => p.lat), lon = points.map((p) => p.lon);
+  const s = Math.min(...lat), n = Math.max(...lat);
+  const dy = margin / 111195, dx = dy / Math.cos((Math.max(Math.abs(s), Math.abs(n)) * Math.PI) / 180);
+  return { s: s - dy, w: Math.min(...lon) - dx, n: n + dy, e: Math.max(...lon) + dx };
+}
+const km2 = (b: Box) => (distance({ lat: b.s, lon: b.w }, { lat: b.n, lon: b.w }) * distance({ lat: b.s, lon: b.w }, { lat: b.s, lon: b.e })) / 1e6;
+const has = (b: Box, p: LatLon) => p.lat >= b.s && p.lat <= b.n && p.lon >= b.w && p.lon <= b.e;
+
+/** Weit verstreute Punkte in Gruppen teilen, damit nicht ein ganzes Tal geladen wird. */
+export function groups<T extends LatLon>(points: T[], near: LatLon | null): T[][] {
+  if (km2(boxOf(points)) <= 5) return [points];
+  const cells = new Map<string, T[]>();
+  const k = Math.cos((points[0].lat * Math.PI) / 180);
+  for (const p of points) {
+    const key = `${Math.floor((p.lat * 111) / 1.5)},${Math.floor((p.lon * 111 * k) / 1.5)}`;
+    cells.set(key, [...(cells.get(key) ?? []), p]);
+  }
+  const all = [...cells.values()];
+  if (all.length <= MAX_BOXES) return all;
+  return near ? all.sort((a, b) => distance(near, a[0]) - distance(near, b[0])).slice(0, MAX_BOXES) : [];
+}
+
+export function query(boxes: Box[]): string {
+  const part = (b: Box) => {
+    const r = `(${[b.s, b.w, b.n, b.e].map((x) => x.toFixed(6)).join(',')})`;
+    // Eine Fläche, die den ganzen Ausschnitt umschliesst, findet nur is_in.
+    return `is_in(${((b.s + b.n) / 2).toFixed(6)},${((b.w + b.e) / 2).toFixed(6)})->.a;
+(way${r}[highway];way${r}[railway~"^(rail|light_rail|narrow_gauge|funicular)$"];way${r}[man_made=pier];
+way${r}[natural~"^(water|cliff)$"];relation${r}[natural=water];way${r}[waterway~"^(river|canal|riverbank)$"];relation${r}[waterway=riverbank];
+way${r}[landuse~"^(reservoir|military)$"];relation${r}[landuse~"^(reservoir|military)$"];
+way${r}[building];relation${r}[building];
+way(pivot.a)[natural=water];relation(pivot.a)[natural=water];way(pivot.a)[landuse=military];relation(pivot.a)[landuse=military];
+)->.r;way.r;out tags geom qt;relation.r;out body geom qt;`;
+  };
+  return `[out:json][timeout:25][maxsize:134217728];\n${boxes.map(part).join('\n')}`;
+}
+
+let loaded: { boxes: Box[]; features: Feature[] } | null = null;
+
+/** Lädt nur, wenn die Punkte nicht schon vom letzten Mal abgedeckt sind. */
+export async function load(points: LatLon[][], signal: AbortSignal): Promise<Feature[]> {
+  if (loaded && points.flat().every((p) => loaded!.boxes.some((b) => has(b, p)))) return loaded.features;
+  const boxes = points.map((g) => boxOf(g));
+  // Etwas Rand mehr merken wir nicht: abgedeckt ist nur der Bereich ohne den Zuschlag.
+  const inner = points.map((g) => boxOf(g, 1));
+  const body = new URLSearchParams({ data: query(boxes) });
+  let problem: unknown;
+  for (const url of SERVERS) {
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    signal.addEventListener('abort', abort);
+    const timer = setTimeout(abort, 20000);
+    try {
+      const res = await fetch(url, { method: 'POST', body, signal: stop.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      // Overpass meldet abgebrochene Abfragen mit Status 200 und einer Bemerkung.
+      if (/error|timed out/i.test(json.remark ?? '')) throw new Error(json.remark);
+      const features = readOverpass(json);
+      loaded = { boxes: inner, features };
+      return features;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      problem = e;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+  throw problem;
+}

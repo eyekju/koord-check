@@ -7,7 +7,10 @@ import {
 } from './coords';
 import { compile } from './formula';
 import { LAYERS, tileLayer } from './layers';
+import { boxOf, groups, load as loadFeatures } from './overpass';
+import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './rate';
 import { strip } from './strip';
+import { steepness } from './terrain';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const make = (tag: string, text = '', cls = '') => {
@@ -295,12 +298,68 @@ $('pasteok').addEventListener('click', () => {
 let map: L.Map | null = null;
 let tiles: L.TileLayer | null = null;
 // Rechts oben liegen Knöpfe: dort soll kein Punkt verschwinden.
-const FIT: L.FitBoundsOptions = { paddingTopLeft: [32, 48], paddingBottomRight: [112, 48], maxZoom: 18 };
+const FIT: L.FitBoundsOptions = { paddingTopLeft: [32, 48], paddingBottomRight: [112, 48], maxZoom: 20 };
 const dots = L.layerGroup();
 const here = L.layerGroup();
 let found: Point[] = [];
 let chosen: Point | null = null;
 let openVar = '';
+
+// ---------- Bewertung ----------
+
+let ratings = new Map<string, Rating>();
+let rateState: 'busy' | 'done' | 'failed' | 'far' = 'busy';
+let running: AbortController | null = null;
+let rateTimer = 0;
+const keyOf = (p: Point) => p.digits.join('');
+const levelOf = (p: Point): Level => ratings.get(keyOf(p))?.level ?? 'none';
+const spread = (list: Point[]) => { const b = boxOf(list, 0); return distance({ lat: b.s, lon: b.w }, { lat: b.n, lon: b.e }); };
+
+/** Kurz warten, damit ein Ziehen über die Ziffern nicht viele Abfragen auslöst. */
+function startRating(wait = 0): void {
+  clearTimeout(rateTimer);
+  running?.abort();
+  if (found.length === 0) return;
+  rateState = 'busy';
+  rateTimer = window.setTimeout(runRating, wait);
+}
+
+async function runRating(): Promise<void> {
+  const mine = new AbortController();
+  running = mine;
+  const all = found;
+  const parts = groups(all, fix);
+  if (parts.length === 0) {
+    rateState = 'far';
+    ratings.clear();
+    drawDots();
+    renderDetail();
+    return;
+  }
+  try {
+    const [features, steep] = await Promise.all([
+      loadFeatures(parts, mine.signal),
+      Promise.all(all.map((p) => (parts.length === 1 || parts.some((g) => g.includes(p)) ? steepness(p) : 'unknown' as const))),
+    ]);
+    if (mine.signal.aborted) return;
+    const covered = new Set(parts.flat());
+    const far = fix ? all.map((p) => distance(fix!, p)) : [];
+    const nearest = Math.min(...far);
+    const list = all.map((p, i) => {
+      if (!covered.has(p)) return null;
+      const r = rate(p, features, steep[i]);
+      return fix ? addDistance(r, far[i], nearest) : r;
+    });
+    ratings = new Map(rankBest(list, spread(all)).map((r, i) => [keyOf(all[i]), r]));
+    rateState = 'done';
+  } catch {
+    if (mine.signal.aborted) return;
+    rateState = 'failed';
+  }
+  drawDots();
+  renderDetail();
+}
+
 
 function setLayer(i: number): void {
   layer = i;
@@ -315,14 +374,27 @@ function setLayer(i: number): void {
   });
 }
 
+const COLOR: Record<Level, string> = { good: '#12853a', ok: '#ffb000', bad: '#d3262f', none: '#333' };
+
 function drawDots(): void {
   dots.clearLayers();
-  const small = found.length > 200;
-  for (const p of found) {
+  const size = found.length > 200 ? 5 : 7;
+  // Gute Treffer zuletzt zeichnen, damit sie bei engen Punkten oben liegen.
+  const order: Level[] = ['none', 'bad', 'ok', 'good'];
+  for (const p of [...found].sort((x, y) => order.indexOf(levelOf(x)) - order.indexOf(levelOf(y)))) {
     if (p === chosen) continue;
-    L.circleMarker([p.lat, p.lon], { radius: small ? 5 : 7, color: '#fff', weight: 2, fillColor: '#333', fillOpacity: 1, interactive: false }).addTo(dots);
+    L.circleMarker([p.lat, p.lon], { radius: size, color: '#fff', weight: 2, fillColor: COLOR[levelOf(p)], fillOpacity: 1, interactive: false }).addTo(dots);
   }
-  if (chosen) L.circleMarker([chosen.lat, chosen.lon], { radius: 11, color: '#fff', weight: 3, fillColor: '#d1006c', fillOpacity: 1, interactive: false }).addTo(dots);
+  if (chosen) {
+    L.circleMarker([chosen.lat, chosen.lon], { radius: 15, color: '#fff', weight: 3, fillColor: '#111', fillOpacity: 1, interactive: false }).addTo(dots);
+    L.circleMarker([chosen.lat, chosen.lon], { radius: 8, stroke: false, fillColor: COLOR[levelOf(chosen)], fillOpacity: 1, interactive: false }).addTo(dots);
+  }
+  for (const p of found) {
+    const r = ratings.get(keyOf(p));
+    if (!r?.rank) continue;
+    const icon = L.divIcon({ className: `rank ${r.level}${p === chosen ? ' chosen' : ''}`, html: String(r.rank), iconSize: [26, 26] });
+    L.marker([p.lat, p.lon], { icon, interactive: false, keyboard: false }).addTo(dots);
+  }
 }
 
 function drawHere(): void {
@@ -330,6 +402,43 @@ function drawHere(): void {
   if (!fix) return;
   L.circle([fix.lat, fix.lon], { radius: fix.accuracy, color: '#0a58ca', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(here);
   L.circleMarker([fix.lat, fix.lon], { radius: 7, color: '#fff', weight: 3, fillColor: '#0a58ca', fillOpacity: 1, interactive: false }).addTo(here);
+}
+
+const WORD: Record<Level, string> = { good: 'passt gut', ok: 'möglich', bad: 'unwahrscheinlich', none: 'nicht bewertet' };
+
+function legend(level: Level, text: string): HTMLElement {
+  const e = make('span', '', 'level');
+  const dot = make('i');
+  dot.style.background = COLOR[level];
+  e.append(dot, text);
+  return e;
+}
+
+function why(r: Rating): HTMLElement {
+  const e = make('div', '', 'why');
+  e.append(legend(r.level, `${WORD[r.level]}: ${r.reasons.join(', ')}`));
+  return e;
+}
+
+function retry(): HTMLElement {
+  const e = make('div', '', 'why');
+  e.append(make('span', 'Bewertung nicht erreichbar. '), button('Nochmals', () => { startRating(); renderDetail(); }));
+  return e;
+}
+
+/** Zeile unter der Anzahl: Legende mit Anzahl je Farbe oder der Stand der Abfrage. */
+function rateInfo(): HTMLElement[] {
+  if (found.length === 0) return [make('span', 'Mit diesen Ziffern gibt es keinen Punkt')];
+  if (rateState === 'busy') return [make('span', 'Wege und Gelände laden …')];
+  if (rateState === 'failed') return [retry()];
+  if (rateState === 'far') return [make('span', fix ? 'Zu weit verstreut für eine Bewertung' : 'Weit verstreut: «Ich» antippen, dann bewerte ich die nächsten')];
+  const box = make('div', '', 'levels');
+  for (const l of ['good', 'ok', 'bad', 'none'] as Level[]) {
+    const n = found.filter((p) => levelOf(p) === l).length;
+    if (n) box.append(legend(l, `${n} ${WORD[l]}`));
+  }
+  const tight = found.length > 3 && spread(found) < TIGHT;
+  return tight ? [box, make('span', 'Alles so nah beisammen, dass du vor Ort suchen musst')] : [box];
 }
 
 function renderDetail(): void {
@@ -346,15 +455,18 @@ function keepVisible(): void {
 function fillDetail(): void {
   const d = $('bardetail');
   if (!chosen) {
-    d.replaceChildren(make('b', found.length === 1 ? '1 möglicher Punkt' : `${found.length} mögliche Punkte`),
-      make('span', found.length ? 'Punkt antippen für die Koordinate' : 'Mit diesen Ziffern gibt es keinen Punkt'));
+    d.replaceChildren(make('b', found.length === 1 ? '1 möglicher Punkt' : `${found.length} mögliche Punkte`), ...rateInfo());
     return;
   }
   const f = format(coord, chosen.digits);
+  const r = ratings.get(keyOf(chosen));
   const info = [Object.entries(chosen.from[0]).map(([k, v]) => `${k}=${v}`).join(', ')];
   if (chosen.from.length > 1) info[0] += ` (und ${chosen.from.length - 1} weitere Varianten)`;
   if (fix) info.push(`${formatDistance(distance(fix, chosen))} von dir`);
   d.replaceChildren(make('b', `${f.north} ${f.east}`), make('span', info.filter(Boolean).join(' · ')));
+  if (rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
+  else if (rateState === 'failed') d.append(retry());
+  else if (r && r.level !== 'none') d.append(why(r));
   if (usedVars(coord.slots).length === 0) return;
   const { digits } = chosen;
   d.prepend(button('Lösung', () => {
@@ -394,6 +506,7 @@ function refresh(): void {
   const key = chosen?.digits.join('');
   found = points(coord);
   chosen = found.find((p) => p.digits.join('') === key) ?? (found.length === 1 ? found[0] : null);
+  startRating(600);
   drawDots();
   renderDetail();
   renderChips();
@@ -426,10 +539,12 @@ function showMap(): void {
   }
   chosen = null;
   openVar = '';
+  ratings.clear();
   refresh();
+  startRating();
   renderBar();
   const bounds = L.latLngBounds(found.map((p) => [p.lat, p.lon]));
-  map.fitBounds(bounds, { ...FIT, animate: false });
+  map.fitBounds(bounds, { ...FIT, animate: false, ...(found.length === 1 ? { maxZoom: 17 } : {}) });
   setLayer(layer);
   drawHere();
 }
@@ -458,6 +573,7 @@ $('layers').addEventListener('click', () => {
 
 $('me').addEventListener('click', () => withLocation($('me'), (f) => {
   drawHere();
+  startRating(); // Die Distanz zählt mit
   renderDetail();
   const b = L.latLngBounds([[f.lat, f.lon]]);
   found.forEach((p) => b.extend([p.lat, p.lon]));

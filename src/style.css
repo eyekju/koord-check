@@ -57,6 +57,13 @@ input, textarea { font: inherit; width: 100%; min-height: 48px; padding: 10px 12
 #bardetail { font-variant-numeric: tabular-nums; }
 #bardetail b { display: block; font-size: 17px; }
 #bardetail span { font-size: 14px; color: var(--quiet); }
+.levels { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.level i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+#bardetail .why { clear: both; padding-top: 4px; }
+#bardetail .why span { color: var(--ink); }
+.rank { background: #12853a; color: #fff; border: 2px solid #fff; border-radius: 50%; font-weight: 700; font-size: 14px; line-height: 22px; text-align: center; }
+.rank.ok { background: #ffb000; color: #111; }
+.rank.chosen { outline: 3px solid var(--ink); }
 #barstrip:not(:empty) { margin-top: 10px; }
 #chips { display: flex; gap: 8px; margin-top: 10px; overflow-x: auto; }
 #chips button { flex: 1 0 auto; }
