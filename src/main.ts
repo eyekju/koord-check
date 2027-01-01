@@ -9,6 +9,7 @@ import {
   MAX_COMBOS, maxDigit, misfit, near, notes, parse, points, restore, setBlock, setSlot, show, slotName, solve, usedVars, type Block, type Coord, type Point,
 } from './coords';
 import { compile, whole } from './formula';
+import { setupMenu } from './help';
 import { LAYERS, tileLayer } from './layers';
 import { blockRange, inside, outside, varRange, type Circle } from './limit';
 import { boxOf, groups, load as loadFeatures } from './overpass';
@@ -1390,6 +1391,7 @@ $('me').addEventListener('click', () => withLocation($('me'), (f) => {
 
 document.querySelectorAll('.undo').forEach((b) => b.addEventListener('click', undo));
 
+setupMenu();
 load();
 paintUndo();
 renderInput();

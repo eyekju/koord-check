@@ -11,7 +11,10 @@
 </head>
 <body>
 <main id="input">
-  <header class="bar"><h1><svg viewBox="118 80 300 360" width="25" height="30" aria-hidden="true"><path fill="#fff" d="M134 92H338L402 144 338 196H202V428H134Z"/><path fill="#ffc233" d="M222 232H304L354 276 304 320H222Z"/></svg>Finalfinder</h1></header>
+  <header class="bar"><h1><svg viewBox="118 80 300 360" width="25" height="30" aria-hidden="true"><path fill="#fff" d="M134 92H338L402 144 338 196H202V428H134Z"/><path fill="#ffc233" d="M222 232H304L354 276 304 320H222Z"/></svg>Finalfinder</h1>
+    <button id="menuopen" aria-expanded="false" aria-controls="menu" aria-label="Menü" title="Menü"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M3.500 6h17M3.500 18h17"/><path stroke="#ffc233" d="M3.500 12h17"/></svg></button>
+    <nav id="menu" aria-label="Menü" hidden><button id="helpopen">Anleitung</button></nav>
+  </header>
   <section class="sign" id="sign" aria-label="Koordinate">
     <div class="place">
       <div class="coords"><div class="row" id="row1"></div><div class="row" id="row2"></div></div>
@@ -44,6 +47,12 @@
 </main>
 
 <dialog id="sheet" tabindex="-1" aria-label="Wegpunkt"></dialog>
+
+<dialog id="help" tabindex="-1" aria-labelledby="helptitle">
+  <div class="sheethead"><h2 id="helptitle">Anleitung</h2><button id="helpclose" class="close" aria-label="Schliessen"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
+  <div id="helptabs" class="switch" role="radiogroup" aria-label="Teil der Anleitung"><button role="radio" aria-checked="true">Ergebnisse lesen</button><button role="radio" aria-checked="false">Bedienung</button></div>
+  <div id="helptext" tabindex="0" role="region" aria-label="Text der Anleitung"></div>
+</dialog>
 
 <dialog id="pastebox">
   <form method="dialog">
