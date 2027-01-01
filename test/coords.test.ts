@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { choices, distance, format, fromLatLon, parse, points, setSlot, solve, usedVars } from '../src/coords';
+import { choices, combos, distance, dropBlock, format, fromLatLon, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
 import { compile } from '../src/formula';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
   const lat = points(c)[0].lat;
   return format(c, c.slots, lat).join(' ').replace(/\u00a0/g, ' ');
 };
+/** Werte für Variablen in Rechnungen trägt man selbst ein. */
+const all = (c: Coord): Coord => ({ ...c, vars: Object.fromEntries(usedVars(c).map((n) => [n, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]])) });
 const REF = 'N 47° 12.345 E 008° 32.123';
 
 describe('Umrechnung', () => {
@@ -43,7 +45,7 @@ describe('Einlesen', () => {
     const c = parse(input);
     expect(c && text(points(c).length === 1 ? fromLatLon('gmm', points(c)[0])! : c)).toBe(out);
   });
-  it.each(['', 'Hallo', 'N 47° 72.345 E 008° 32.123', '91.0, 8.5', 'N 47° AB.CDE E 008° 32.123', 'N 47° 12.3456 E 008° 32.123'])(
+  it.each(['', 'Hallo', 'N 47° 72.345 E 008° 32.123', '91.0, 8.5', 'N 47° 7A.345 E 008° 32.123', 'N 47° 12.3456 E 008° 32.123'])(
     'lehnt ab: %s', (t) => expect(parse(t)).toBeNull());
 });
 
@@ -62,10 +64,13 @@ describe('Offene Stellen', () => {
     expect(points({ ...c, vars: { A: [2, 3, 4], B: [1, 7] } })).toHaveLength(6);
     expect(points({ ...c, vars: { A: [2, 3, 4], B: [] } })).toHaveLength(0);
   });
-  it('Zehnerminuten gehen nur bis 5, drei Variablen bis 1000 Punkte', () => {
+  it('Zehnerminuten gehen nur bis 5, zu viele Varianten rechnet sie nicht', () => {
     expect(choices(setSlot(c, 2, 'C')!, 'C')).toEqual([0, 1, 2, 3, 4, 5]);
     expect(points(parse('N 47° 12.ABC E 008° 32.123')!)).toHaveLength(1000);
-    expect(setSlot(parse('N 47° 12.ABC E 008° 32.123')!, 13, 'D')).toBeNull();
+    const six = parse('N 47° 12.ABC E 008° 32.DEF')!;
+    expect(combos(six)).toBe(1e6);
+    expect(points(six)).toHaveLength(0);
+    expect(points({ ...six, vars: { A: [1], B: [2], C: [3], D: [4], E: [5], F: [6, 7] } })).toHaveLength(2);
   });
 });
 
@@ -76,13 +81,13 @@ describe('Variablen und Rechnungen', () => {
     expect(p.every((x) => x.digits[5] === x.digits[13])).toBe(true);
   });
   it('Rechnung schliesst Werte aus, die keine Ziffer ergeben', () => {
-    const c = parse('N 47° 12.3(A+4)5 E 008° 32.1(A*2)3')!;
-    expect(usedVars(c.slots)).toEqual(['A']);
+    const c = all(parse('N 47° 12.3(A+4)5 E 008° 32.1(A*2)3')!);
+    expect(usedVars(c)).toEqual(['A']);
     expect(points(c).map((p) => p.from[0].A)).toEqual([0, 1, 2, 3, 4]); // A*2 darf höchstens 9 sein
-    expect(points(parse('N 47° 12.3(A/2)5 E 008° 32.123')!).map((p) => p.digits[5])).toEqual([0, 1, 2, 3, 4]);
+    expect(points(all(parse('N 47° 12.3(A/2)5 E 008° 32.123')!)).map((p) => p.digits[5])).toEqual([0, 1, 2, 3, 4]);
   });
   it('gleicher Punkt aus mehreren Varianten zählt einmal', () => {
-    const p = points(parse('N 47° 12.3(A+B)5 E 008° 32.123')!);
+    const p = points(all(parse('N 47° 12.3(A+B)5 E 008° 32.123')!));
     expect(p).toHaveLength(10);
     expect(p.find((x) => x.digits[5] === 2)!.from).toHaveLength(3);
   });
@@ -102,12 +107,47 @@ describe('Lösung einsetzen', () => {
   it('ersetzt die Variable überall und lässt die andere offen', () => {
     const d = solve(c, 'A', 4)!;
     expect(d.slots.slice(5, 6)).toEqual(['4']);
-    expect(d.slots.slice(12)).toEqual(['7', 'B', '4+B']);
-    expect(usedVars(d.slots)).toEqual(['B']);
+    expect(d.slots.slice(12, 14)).toEqual(['7', 'B']);
+    expect(d.blocks).toEqual([{ at: 14, len: 1, text: '4+B' }]);
+    expect(usedVars(d)).toEqual(['B']);
     expect(text(solve(d, 'B', 2)!)).toBe('N 47° 12.345 E 008° 32.726');
   });
   it('lehnt einen Wert ab, der keine Ziffer ergibt', () => expect(solve(c, 'A', 8)).toBeNull());
   it('behält die Auswahl der anderen Variable', () => {
     expect(solve({ ...c, vars: { ...c.vars, B: [1, 2] } }, 'A', 4)!.vars).toEqual({ B: [1, 2] });
+  });
+});
+
+describe('Rechnung über mehrere Stellen', () => {
+  const base = parse(REF)!;
+  const c = setBlock(base, 4, 6, 'A*B+3')!;
+  const gmm = (x: Coord) => points(x).map((p) => format(x, p.digits, p.lat)[0].replace(/\u00a0/g, ' '));
+  it('füllt kürzere Ergebnisse vorne mit Nullen', () => {
+    expect(c.vars).toEqual({ A: [], B: [] });
+    expect(points(c)).toHaveLength(0);
+    expect(gmm({ ...c, vars: { A: [4, 40], B: [11] } })).toEqual(['N 47° 12.047', 'N 47° 12.443']);
+  });
+  it('lässt weg, was nicht in die Stellen passt', () => {
+    expect(points({ ...c, vars: { A: [100], B: [9, 10] } })).toHaveLength(1);
+    expect(points({ ...setBlock(base, 2, 3, 'A')!, vars: { A: [59, 60] } })).toHaveLength(1);
+  });
+  it('gibt nach dem Entfernen die früheren Ziffern zurück', () => expect(text(dropBlock(c, c.blocks[0]))).toBe(REF));
+  it('ersetzt überlappende Rechnungen und rechnet Zahlen gleich aus', () => {
+    expect(setBlock(c, 5, 6, 'C+1')!.blocks).toEqual([{ at: 5, len: 2, text: 'C+1' }]);
+    expect(text(setBlock(base, 4, 6, '5*9')!)).toBe('N 47° 12.045 E 008° 32.123');
+    expect(setBlock(base, 4, 5, '123')).toBeNull();
+    expect(setBlock(base, 4, 5, '2A')).toBeNull();
+  });
+  it('liest sie aus eingefügtem Text', () => {
+    expect(parse('N 47° 12.(A*B) E 008° 32.1(C+2)')!.blocks).toEqual([{ at: 4, len: 3, text: 'A*B' }, { at: 13, len: 2, text: 'C+2' }]);
+    expect(parse('N 47° (A+B).345 E 008° 32.123')!.blocks).toEqual([{ at: 2, len: 2, text: 'A+B' }]);
+    expect(parse('32 T E 46(A+1)#3 1 N 5228012')!.blocks).toEqual([{ at: 2, len: 3, text: 'A+1' }]);
+    expect(parse('32 T E 461 N 5228012')).toBeNull();
+  });
+  it('setzt mehrstellige Lösungen ein', () => expect(solve(solve(c, 'A', 12)!, 'B', 10)!.slots.join('')).toBe('471212300832123'));
+  it('übernimmt Eingaben der früheren Fassung', () => {
+    const old = { ns: 'N', ew: 'E', slots: [...'471234', 'A+1', ...'00832123'], vars: { A: [1, 2] } } as Partial<Coord>;
+    expect(points(restore(old)!).map((p) => p.digits[6])).toEqual([2, 3]);
+    expect(restore({ slots: ['1'] })).toBeNull();
   });
 });

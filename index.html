@@ -23,8 +23,11 @@
       <button id="paste"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v3H9zM9 5H6v15h12V5h-3M9 12h6M9 16h4"/></svg><span>Einfügen</span></button>
       <button id="reset"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12a7 7 0 1 0 2.2-5.100M5 4v4h4"/></svg><span>Reset</span></button>
     </div>
+    <div id="mode" class="switch" role="radiogroup" aria-label="Eingabe"></div>
     <section id="editor"></section>
+    <section id="calcs"></section>
     <section id="vars"></section>
+    <section id="limit"></section>
   </div>
   <div id="foot"><button class="undo" aria-label="Rückgängig" title="Rückgängig"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 4 3.5 8.5 8 13M4 8.5h10a5.5 5.5 0 0 1 0 11H8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button id="show" class="primary"></button></div>
 </main>
@@ -46,9 +49,9 @@
 
 <dialog id="pastebox">
   <form method="dialog">
-    <label for="pastetext">Koordinate einfügen oder eintippen</label>
+    <label for="pastetext" id="pastelabel">Koordinate einfügen oder eintippen</label>
     <textarea id="pastetext" rows="3" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="N 47° 12.3A5 E 008° 32.1B3"></textarea>
-    <p class="hint">Für fehlende Stellen einen Buchstaben oder ? setzen. Rechnungen in Klammern: 12.3(A+2)5. Geht auch in Dezimalgrad, Sekunden, UTM und LV95.</p>
+    <p class="hint" id="pastehint">Für fehlende Stellen einen Buchstaben oder ? setzen. Rechnungen in Klammern: 12.3(A+2)5. Am Schluss füllen sie alle restlichen Stellen: 12.(A*B). Geht auch in Dezimalgrad, Sekunden, UTM und LV95.</p>
     <p id="pasteerror" role="alert"></p>
     <div class="two"><button value="cancel" formnovalidate>Abbrechen</button><button id="pasteok" class="primary" type="button">Übernehmen</button></div>
   </form>
