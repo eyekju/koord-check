@@ -1,5 +1,5 @@
 // Umkreis um die Basis oder den Standort, und was er für Rechnungen und Variablen übrig lässt.
-import { assign, blockAt, distance, maxDigit, type Block, type Coord } from './coords';
+import { assign, blockAt, choices, combos, distance, maxDigit, points, type Block, type Coord } from './coords';
 import { compile } from './formula';
 import { SYSTEMS, type LatLon } from './systems';
 
@@ -66,8 +66,8 @@ const LAST = 9999;
 export function varRange(c: Coord, name: string, circle: Circle): number[] | null {
   const tests: ((x: number) => boolean)[] = [];
   for (const b of c.blocks) {
-    const f = compile(b.text)!;
-    if (!f.vars.includes(name)) continue;
+    const f = compile(b.text);
+    if (!f?.vars.includes(name)) continue;
     const others = f.vars.filter((n) => n !== name);
     const size = others.reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1);
     const range = blockRange(c, b, circle);
@@ -83,4 +83,40 @@ export function varRange(c: Coord, name: string, circle: Circle): number[] | nul
   const out: number[] = [];
   for (let x = 0; x <= LAST; x++) if (tests.every((t) => t(x))) out.push(x);
   return out[out.length - 1] === LAST ? null : out; // nach oben offen
+}
+
+/** Gibt es eine Zifferfolge von lo bis hi, die an jeder Stelle nur erlaubte Ziffern hat? */
+function reachable(allowed: number[][], lo: string, hi: string): boolean {
+  let states = new Set(['11']); // bisher gleich wie lo, gleich wie hi
+  allowed.forEach((digits, i) => {
+    const next = new Set<string>();
+    for (const s of states) {
+      for (const d of digits) {
+        if ((s[0] === '1' && d < Number(lo[i])) || (s[1] === '1' && d > Number(hi[i]))) continue;
+        next.add(`${s[0] === '1' && d === Number(lo[i]) ? 1 : 0}${s[1] === '1' && d === Number(hi[i]) ? 1 : 0}`);
+      }
+    }
+    states = next;
+  });
+  return states.size > 0;
+}
+
+/** Ziffern einer Variable, mit denen kein Punkt im Umkreis liegt, solange die anderen Variablen bleiben, wie sie sind. */
+export function outside(c: Coord, name: string, circle: Circle): Set<number> {
+  const all = choices(c, name);
+  const wide = { ...c, vars: { ...c.vars, [name]: all } };
+  const n = combos(wide);
+  if (n > 0 && n <= 5000) {
+    const ok = new Set(points(wide).filter((p) => inside(circle, p)).flatMap((p) => p.from.map((v) => v[name])));
+    return new Set(all.filter((d) => !ok.has(d)));
+  }
+  // Zu viele Varianten zum Durchrechnen: jede Zeile für sich prüfen. Im Zweifel gilt eine Ziffer als möglich.
+  const rows = rowsIn(c, circle);
+  if (!rows) return new Set();
+  const first = SYSTEMS[c.sys].places[0].length;
+  const any = (i: number) => Array.from({ length: maxDigit(c, i) + 1 }, (_, d) => d);
+  return new Set(all.filter((d) => {
+    const allowed = c.slots.map((t, i) => (blockAt(c, i) ? any(i) : /\d/.test(t) ? [Number(t)] : t === name ? [d] : c.vars[t]?.length ? c.vars[t] : any(i)));
+    return !reachable(allowed.slice(0, first), ...rows[0]) || !reachable(allowed.slice(first), ...rows[1]);
+  }));
 }

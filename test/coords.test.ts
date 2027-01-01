@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choices, combos, distance, dropBlock, format, fromLatLon, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
+import { choices, combos, distance, dropBlock, format, fromLatLon, fromTyped, near, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
 import { compile } from '../src/formula';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
@@ -150,4 +150,28 @@ describe('Rechnung über mehrere Stellen', () => {
     expect(points(restore(old)!).map((p) => p.digits[6])).toEqual([2, 3]);
     expect(restore({ slots: ['1'] })).toBeNull();
   });
+});
+
+describe('Eintippen', () => {
+  const frame = { sys: 'gmm', ns: 'N', ew: 'E', zone: 0 } as const;
+  const typed = [...'4712', '', '', '5', ...'00832', '', '', '3'];
+  it('macht aus leeren Stellen Variablen', () => {
+    const c = fromTyped(frame, typed, 'vars')!;
+    expect(c.slots.join('')).toBe('4712AB500832CD3');
+    expect(combos(c)).toBe(10000);
+  });
+  it('oder Blöcke, die noch eine Rechnung brauchen', () => {
+    const c = fromTyped(frame, typed, 'calc')!;
+    expect(c.blocks).toEqual([{ at: 4, len: 2, text: '' }, { at: 12, len: 2, text: '' }]);
+    expect(combos(c)).toBe(0);
+    expect(points(c)).toEqual([]);
+    expect(near(c)!.lat).toBeCloseTo(47.2, 1);
+    const d = setBlock(setBlock(c, 4, 5, 'A')!, 12, 13, 'A+1')!;
+    expect(points({ ...d, vars: { A: [34] } })).toHaveLength(1);
+    expect(restore(JSON.parse(JSON.stringify(c)))).toEqual(c);
+  });
+  it('trennt Blöcke am Zeilenende', () => {
+    expect(fromTyped(frame, [...'471234', '', '', ...'0832123'], 'calc')!.blocks.map((b) => [b.at, b.len])).toEqual([[6, 1], [7, 1]]);
+  });
+  it('lehnt ungültige Ziffern ab', () => expect(fromTyped(frame, [...'477234500832123'], 'vars')).toBeNull());
 });
