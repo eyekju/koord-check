@@ -14,6 +14,9 @@ button:active { background: #f3f0e2; }
 button:disabled { background: #eceae2; border-color: var(--line); color: var(--quiet); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
+.three { display: grid; grid-template-columns: 1.5fr 1.1fr .8fr; gap: 8px; }
+.three button { padding: 0 6px; }
+
 .sign { background: var(--gelb); padding: calc(12px + env(safe-area-inset-top)) 12px 14px; }
 .row { display: flex; align-items: center; justify-content: center; gap: 2px; font-size: clamp(22px, 7.2vw, 34px); font-weight: 700; font-variant-numeric: tabular-nums; }
 .row + .row { margin-top: 6px; }
@@ -36,7 +39,10 @@ h2 { font-size: 16px; margin: 20px 0 8px; }
 input, textarea { font: inherit; width: 100%; min-height: 48px; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
 .varhead { display: flex; align-items: center; gap: 8px; margin: 20px 0 8px; }
 .varhead h2 { margin: 0; flex: 1; }
-.varhead button, .small { min-height: 44px; }
+.varhead { flex-wrap: wrap; }
+.varhead h2 { flex: 1 0 auto; }
+.varhead button { min-height: 44px; padding: 0 11px; }
+.take { float: right; margin-left: 8px; padding: 0 11px; background: var(--gelb); border-color: var(--ink); }
 .foot { padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .foot button { width: 100%; min-height: 56px; font-size: 18px; }
 
@@ -63,4 +69,5 @@ dialog .two { margin-top: 12px; }
 #pasteerror { color: #b00020; margin: 8px 0 0; font-size: 15px; }
 #pasteerror:empty { display: none; }
 #toast { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 12px; background: var(--ink); color: #fff; border-radius: 10px; padding: 8px 14px; min-height: 48px; z-index: 10; font-size: 15px; }
-#toast button { background: none; color: var(--gelb); border-color: #777; min-height: 44px; }
+#input:not([hidden]) ~ #toast { top: calc(138px + env(safe-area-inset-top)); }
+#toast button { flex: none; background: none; color: var(--gelb); border-color: #777; min-height: 44px; }

@@ -70,6 +70,22 @@ function withVars(c: Coord): Coord | null {
   return out;
 }
 
+/** Setzt den bekannten Wert einer Variable überall ein. null, wenn eine Stelle damit keine Ziffer mehr ergibt. */
+export function solve(c: Coord, name: string, value: number): Coord | null {
+  const slots: string[] = [];
+  for (const [i, s] of c.slots.entries()) {
+    // Variablen sind einzelne Grossbuchstaben, Funktionsnamen gibt es nicht.
+    const text = s.split(name).join(String(value));
+    const f = compile(text);
+    if (!f) return null;
+    if (f.vars.length > 0) { slots.push(text); continue; }
+    const d = f.run({});
+    if (!Number.isInteger(d) || d < 0 || d > maxDigit(i)) return null;
+    slots.push(String(d));
+  }
+  return withVars({ ...c, slots });
+}
+
 export function freeLetter(c: Coord): string {
   const used = usedVars(c.slots);
   return [...'ABCDEFGHIJ'].find((l) => !used.includes(l)) ?? 'Z';

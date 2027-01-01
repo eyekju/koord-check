@@ -3,7 +3,7 @@ import 'leaflet/dist/leaflet.css';
 import './style.css';
 import {
   choices, distance, format, formatDistance, freeLetter, fromDecimal, LAT, maxDigit, MAX_VARS,
-  parse, points, setSlot, slotName, usedVars, type Coord, type Point,
+  parse, points, setSlot, slotName, solve, usedVars, type Coord, type Point,
 } from './coords';
 import { compile } from './formula';
 import { LAYERS, tileLayer } from './layers';
@@ -27,10 +27,13 @@ const button = (text: string, onClick: () => void, cls = '') => {
 
 interface Fix { lat: number; lon: number; accuracy: number }
 const KEY = 'koord-check-1';
-let coord: Coord = fromDecimal(46.95, 7.4333333);
+const START = fromDecimal(46.95, 7.4333333);
+let coord: Coord = START;
 let slot = 4;
 let layer = 0;
 let fix: Fix | null = null;
+/** Variable, für die gerade die Lösung gewählt wird. */
+let solving = '';
 
 function load(): void {
   try {
@@ -60,6 +63,7 @@ function toast(text: string, action?: { label: string; run: () => void }): void 
 function replace(next: Coord, message: string): void {
   const old = coord;
   coord = next;
+  solving = '';
   save();
   renderInput();
   toast(message, { label: 'Rückgängig', run: () => { coord = old; save(); renderInput(); } });
@@ -146,6 +150,19 @@ function renderEditor(): void {
   $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, row, more);
 }
 
+/** Ziffer antippen: Die Variable verschwindet und ihr Wert steht fest in der Koordinate. */
+function solveRow(n: string, all: number[]): HTMLElement[] {
+  const head = make('div', '', 'varhead');
+  head.append(make('h2', `Welche Ziffer ist ${n}?`), button('Abbrechen', () => { solving = ''; renderVars(); }));
+  const keys = make('div', '', 'keys');
+  keys.append(...all.map((d) => button(String(d), () => {
+    const next = solve(coord, n, d);
+    if (!next) { toast(`Mit ${n} = ${d} ergibt eine Rechnung keine gültige Ziffer`); return; }
+    replace(next, `${n} = ${d} eingesetzt`);
+  })));
+  return [head, keys];
+}
+
 function renderVars(): void {
   const box = $('vars');
   box.replaceChildren();
@@ -153,9 +170,13 @@ function renderVars(): void {
     const all = choices(coord, n);
     const set = (v: number[]) => { coord = { ...coord, vars: { ...coord.vars, [n]: v } }; save(); };
     const head = make('div', '', 'varhead');
-    head.append(make('h2', `${n}: mögliche Ziffern`),
+    head.append(make('h2', `Variable ${n}`),
       button('Alle', () => { set(all); renderVars(); renderShow(); }),
       button('Keine', () => { set([]); renderVars(); renderShow(); }));
+    if (solving === n) { box.append(...solveRow(n, all)); continue; }
+    const s = button('Lösung', () => { solving = n; renderVars(); });
+    s.setAttribute('aria-label', `Lösung für ${n} einsetzen`);
+    head.append(s);
     box.append(head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v); renderShow(); }));
   }
   if (box.childElementCount) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'));
@@ -197,6 +218,8 @@ async function withLocation(b: HTMLButtonElement, done: (f: Fix) => void): Promi
   b.textContent = label;
   b.disabled = false;
 }
+
+$('reset').addEventListener('click', () => { slot = 4; replace(START, 'Eingabe zurückgesetzt'); });
 
 $('locate').addEventListener('click', () => withLocation($('locate'), (f) =>
   replace(fromDecimal(f.lat, f.lon), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`)));
@@ -259,6 +282,13 @@ function drawHere(): void {
 }
 
 function renderDetail(): void {
+  fillDetail();
+  // Die Leiste kann wachsen: Der gewählte Punkt darf nicht dahinter verschwinden.
+  map?.invalidateSize({ pan: false });
+  if (chosen && map?.getZoom() !== undefined) map.panInside([chosen.lat, chosen.lon], { padding: [30, 40] });
+}
+
+function fillDetail(): void {
   const d = $('bardetail');
   if (!chosen) {
     d.replaceChildren(make('b', found.length === 1 ? '1 möglicher Punkt' : `${found.length} mögliche Punkte`),
@@ -270,6 +300,21 @@ function renderDetail(): void {
   if (chosen.from.length > 1) info[0] += ` (und ${chosen.from.length - 1} weitere Varianten)`;
   if (fix) info.push(`${formatDistance(distance(fix, chosen))} von dir`);
   d.replaceChildren(make('b', `${f.north} ${f.east}`), make('span', info.filter(Boolean).join(' · ')));
+  if (usedVars(coord.slots).length === 0) return;
+  const { digits } = chosen;
+  d.prepend(button('Lösung', () => {
+    const fixed: Coord = { ...coord, slots: digits.map(String), vars: {} };
+    const old = coord;
+    coord = fixed;
+    openVar = '';
+    save();
+    refresh();
+    renderBar();
+    toast('Lösung übernommen, Variablen entfernt', {
+      label: 'Rückgängig',
+      run: () => { coord = old; save(); if ($('result').hidden) renderInput(); else { refresh(); renderBar(); } },
+    });
+  }, 'take'));
 }
 
 const summary = (v: number[]): string => {

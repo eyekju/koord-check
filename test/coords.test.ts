@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choices, distance, format, fromDecimal, parse, points, setSlot, usedVars } from '../src/coords';
+import { choices, distance, format, fromDecimal, parse, points, setSlot, solve, usedVars } from '../src/coords';
 import { compile } from '../src/formula';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
@@ -94,4 +94,19 @@ describe('Variablen und Rechnungen', () => {
     expect(r('8:2')).toBe(4);
   });
   it.each(['', 'A+', '(A', 'AB', '2A', 'alert(1)', 'A;B', 'A+(', '()'])('lehnt ab: %s', (t) => expect(compile(t)).toBeNull());
+});
+
+describe('Lösung einsetzen', () => {
+  const c = parse('N 47° 12.3A5 E 008° 32.(A+3)B(A+B)')!;
+  it('ersetzt die Variable überall und lässt die andere offen', () => {
+    const d = solve(c, 'A', 4)!;
+    expect(d.slots.slice(5, 6)).toEqual(['4']);
+    expect(d.slots.slice(12)).toEqual(['7', 'B', '4+B']);
+    expect(usedVars(d.slots)).toEqual(['B']);
+    expect(text(solve(d, 'B', 2)!)).toBe('N 47° 12.345 E 008° 32.726');
+  });
+  it('lehnt einen Wert ab, der keine Ziffer ergibt', () => expect(solve(c, 'A', 8)).toBeNull());
+  it('behält die Auswahl der anderen Variable', () => {
+    expect(solve({ ...c, vars: { ...c.vars, B: [1, 2] } }, 'A', 4)!.vars).toEqual({ B: [1, 2] });
+  });
 });
