@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choices, combos, distance, dropBlock, format, fromLatLon, fromTyped, near, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
+import { choices, combos, distance, dropBlock, dropped, format, fromLatLon, fromTyped, near, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
 import { compile } from '../src/formula';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
@@ -99,7 +99,27 @@ describe('Variablen und Rechnungen', () => {
     expect(r('-A+9', { A: 4 })).toBe(5);
     expect(r('8:2')).toBe(4);
   });
-  it.each(['', 'A+', '(A', 'AB', '2A', 'alert(1)', 'A;B', 'A+(', '()'])('lehnt ab: %s', (t) => expect(compile(t)).toBeNull());
+  it('kann Hoch und Wurzel', () => {
+    const r = (t: string, v = {}) => compile(t)?.run(v);
+    expect([r('2^3'), r('2*3^2'), r('-3^2'), r('2^3^2'), r('A²+1', { A: 5 }), r('2^-1')]).toEqual([8, 18, -9, 512, 26, 0.5]);
+    expect([r('√16'), r('√(A+B)*2', { A: 5, B: 4 }), r('Wurzel(81)'), r('sqrt(9)^2'), r('√√16')]).toEqual([4, 6, 9, 9, 2]);
+    expect(r('√2*√2')).toBe(2);
+    expect(r('√2')).toBeCloseTo(1.41421356, 8);
+    expect(r('√(0-1)')).toBeNaN();
+  });
+  it('sagt, warum Werte wegfallen', () => {
+    const c = setBlock(parse(REF)!, 4, 6, 'wurzel(A)')!;
+    const b = c.blocks[0];
+    expect(b.text).toBe('√(A)');
+    expect(dropped({ ...c, vars: { A: [4, 9] } }, b)).toBe('');
+    expect(dropped({ ...c, vars: { A: [2, 4] } }, b)).toBe('1 von 2 Varianten fällt weg, z. B. A = 2 ergibt 1,414…, keine ganze Zahl.');
+    expect(points({ ...c, vars: { A: [2, 4] } }).map((p) => p.digits.slice(4, 7).join(''))).toEqual(['002']);
+    expect(dropped({ ...c, vars: { A: [2] } }, b)).toMatch(/^Geht mit keinem Wert auf/);
+    const m = setBlock(parse(REF)!, 2, 3, 'A')!;
+    expect(dropped({ ...m, vars: { A: [61, 100] } }, m.blocks[0])).toMatch('A = 61 ergibt 61, hier geht höchstens 59');
+    expect(parse('N 47° 12.(√((A+B)*2)) E 008° 32.123')!.blocks[0]).toEqual({ at: 4, len: 3, text: '√((A+B)*2)' });
+  });
+  it.each(['A^', '√', '', 'A+', '(A', 'AB', '2A', 'alert(1)', 'A;B', 'A+(', '()'])('lehnt ab: %s', (t) => expect(compile(t)).toBeNull());
 });
 
 describe('Lösung einsetzen', () => {

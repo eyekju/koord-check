@@ -5,8 +5,8 @@ import '@fontsource/barlow/latin-600.css';
 import '@fontsource/barlow/latin-700.css';
 import './style.css';
 import {
-  blockAt, choices, combos, commonGmm, distance, dropBlock, format, formatDistance, freeLetter, fromLatLon, fromTyped, isDigitVar, layout,
-  MAX_COMBOS, maxDigit, near, parse, points, restore, setBlock, setSlot, slotName, solve, usedVars, type Block, type Coord, type Point,
+  blockAt, choices, combos, commonGmm, distance, dropBlock, dropped, format, formatDistance, freeLetter, fromLatLon, fromTyped, isDigitVar, layout,
+  MAX_COMBOS, maxDigit, misfit, near, parse, points, restore, setBlock, setSlot, slotName, solve, usedVars, type Block, type Coord, type Point,
 } from './coords';
 import { compile } from './formula';
 import { LAYERS, tileLayer } from './layers';
@@ -61,7 +61,7 @@ let range: { from: number; to: number } | null = null;
 
 /** Umkreis um die Basis (meist die Koordinate aus dem Listing) oder den Standort von damals. */
 interface Setup { base: LatLon | null; around: 'off' | 'base' | 'me'; me: LatLon | null; size: number; unit: 'm' | 'km' }
-let setup: Setup = { base: START, around: 'off', me: null, size: 3, unit: 'km' };
+let setup: Setup = { base: null, around: 'off', me: null, size: 3, unit: 'km' };
 
 /** Bei Rechnungen gibt es den Umkreis vorerst nicht. */
 function circle(): Circle | null {
@@ -269,8 +269,7 @@ function renderSign(): void {
     },
   });
   $('sign').className = `sign ${coord.sys} ${mode}`;
-  $('format').textContent = name ? `${name} · ${SYSTEMS[coord.sys].name}` : SYSTEMS[coord.sys].name;
-  $('extra').textContent = coord.sys === 'gmm' || !list.length ? '' : `GMM ${commonGmm(list)}`;
+  $('extra').textContent = [name, coord.sys === 'gmm' || !list.length ? '' : `GMM ${commonGmm(list)}`].filter(Boolean).join(' · ');
 }
 
 /** Die ganze Eingabe als Text, den «Einfügen» wieder lesen kann. */
@@ -349,41 +348,10 @@ function setMode(m: typeof mode): void {
   save();
 }
 
-/** Was vor dem Wechsel stand, solange danach nichts geändert wurde. So gehen Variablen beim Hin und Zurück nicht verloren. */
-let kept: Partial<Record<SystemId, Coord>> = {};
-let switched: Coord | null = null;
-
-function setSystem(sys: SystemId): boolean {
-  if (coord !== switched) kept = {};
-  const { list } = possible();
-  // Fehlen noch Werte, gibt es keine Punkte: dann gilt die Basis.
-  const at = list[Math.floor(list.length / 2)] ?? setup.base;
-  const next = kept[sys] ?? (at ? fromLatLon(sys, at) : null);
-  if (!next) {
-    toast(!at ? 'Zuerst die Koordinate korrigieren, so gibt es keinen gültigen Punkt'
-      : `${SYSTEMS[sys].name} gilt an diesem Ort nicht`);
-    return false;
-  }
-  const before = coord;
-  const lost = usedVars(before).length > 0 && !kept[sys];
-  kept[before.sys] = before;
-  switched = next;
-  slot = SYSTEMS[sys].first;
-  range = null;
-  if (lost) {
-    replace(next, `Variablen gelten nur in ${SYSTEMS[before.sys].name}. Hier steht jetzt ${list.length ? 'ein Punkt aus der Mitte' : 'die Basis'}, setze die offenen Stellen neu.`);
-    return true;
-  }
-  update(next);
-  solving = '';
-  renderInput();
-  return true;
-}
-
 /** Solange nichts offen ist, tippt man die Basis ein: Sie läuft mit. */
 function followBase(next: Coord): Setup {
   const now = points(coord)[0], then = points(next)[0];
-  const follows = usedVars(coord).length + usedVars(next).length === 0 && now && then && setup.base && distance(now, setup.base) < 2;
+  const follows = usedVars(coord).length + usedVars(next).length === 0 && now && then && (!setup.base || distance(now, setup.base) < 2);
   return follows ? { ...setup, base: { lat: then.lat, lon: then.lon } } : setup;
 }
 
@@ -478,15 +446,16 @@ function renderCalcEditor(): void {
     const f = compile(input.value);
     if (!f) { toast('Diese Rechnung kann ich nicht lesen. Beispiel: (A+B)*3, mit Malzeichen zwischen den Buchstaben.'); return; }
     const next = setBlock(coord, from, to, input.value);
-    if (!next) { toast(`${f.run({})} passt nicht in ${len === 1 ? 'diese Stelle' : `diese ${len} Stellen`}`); return; }
+    if (!next) { toast(`Das geht nicht: Die Rechnung ${misfit(coord, from, len, f.run({}))}`); return; }
     update(next);
     const open = next.blocks.find((b) => b.text === '');
     range = open ? { from: open.at, to: open.at + open.len - 1 } : null; // gleich die nächste fehlende
     renderInput();
   });
   const signs = make('div', '', 'keys signs');
-  for (const [show, put] of [['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['(', '('], [')', ')']]) {
+  for (const [show, put, say] of [['+', '+', 'plus'], ['−', '-', 'minus'], ['×', '*', 'mal'], ['÷', '/', 'geteilt durch'], ['(', '(', 'Klammer auf'], [')', ')', 'Klammer zu'], ['xⁿ', '^', 'hoch'], ['√', '√(', 'Wurzel']]) {
     const b = button(show, () => { input.focus(); input.setRangeText(put, input.selectionStart!, input.selectionEnd!, 'end'); });
+    b.setAttribute('aria-label', say);
     b.addEventListener('pointerdown', (e) => e.preventDefault()); // die Tastatur soll offen bleiben
     signs.append(b);
   }
@@ -508,6 +477,8 @@ function renderCalcs(): void {
   for (const b of [...coord.blocks].sort((x, y) => x.at - y.at)) {
     const e = button('', () => { range = { from: b.at, to: b.at + b.len - 1 }; renderInput(); $('sign').scrollIntoView(); }, 'calcitem');
     e.append(make('span', blockName(b.at, b.len)), make('b', b.text || 'Rechnung eintragen'));
+    const note = dropped(coord, b);
+    if (note) e.append(make('span', note, 'note'));
     const r = ring && blockRange(coord, b, ring);
     const pad = (n: number) => String(n).padStart(b.len, '0');
     if (r) e.append(make('span', r === 'none' ? 'Im Umkreis ist kein Ergebnis möglich' : `Im Umkreis: Ergebnis ${pad(r[0])} bis ${pad(r[1])}`, 'inring'));
@@ -731,48 +702,92 @@ function newWaypoint(next: Coord, message: string, wish: Mode): void {
 
 const sheet = $<HTMLDialogElement>('sheet');
 /** Was für den neuen Wegpunkt gewählt ist. typed: eingetippte Stellen, null auf der ersten Seite. */
-let plan: { frame: Frame; mode: Mode; typed: string[] | null; pos: number; error: string } = { frame: coord, mode, typed: null, pos: 0, error: '' };
+let plan: { frame: Frame; typed: string[] | null; pos: number; error: string } = { frame: coord, typed: null, pos: 0, error: '' };
 let dropping = '';
+let asking = false;
+
+/** Sobald etwas offen ist, steht das Format fest. Auch ein gespeicherter Stand oder ein Umkreis soll bedienbar bleiben. */
+const started = (): boolean => usedVars(coord).length + coord.blocks.length > 0 || name !== '' || setup.around !== 'off';
+
+function openPlan(): void {
+  const { ns, ew, zone } = coord;
+  asking = false;
+  plan = { frame: { sys: started() ? coord.sys : 'gmm', ns, ew, zone }, typed: null, pos: 0, error: '' };
+  dropping = '';
+}
 
 function openSheet(): void {
-  const { sys, ns, ew, zone } = coord;
-  plan = { frame: { sys, ns, ew, zone }, mode, typed: null, pos: 0, error: '' };
-  dropping = '';
+  openPlan();
   renderSheet();
   sheet.showModal();
+  sheet.focus(); // sonst ist gleich die Formatwahl umrahmt
   sheet.scrollTop = 0;
 }
 
 function renderSheet(): void {
   // Beim Eintippen zeichnet jede Ziffer neu: Der Fokus bleibt auf demselben Knopf, sonst kommt die Tastatur nicht mehr an.
   const at = [...sheet.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
-  const head = make('div', '', 'sheethead');
-  const title = make('h2', plan.typed ? 'Koordinate eintippen' : 'Wegpunkt');
-  title.id = 'sheettitle';
-  const close = button('×', () => sheet.close(), 'x');
+  const close = button('', () => sheet.close(), 'close');
+  close.innerHTML = '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>';
   close.setAttribute('aria-label', 'Schliessen');
-  head.append(title, close);
-  sheet.replaceChildren(head, ...(plan.typed ? typeSection(plan.typed) : [...newSection(), ...(mode === 'vars' ? limitSection() : []), ...saveSection()]));
+  const head = make('div', '', 'sheethead');
+  if (plan.typed) {
+    head.append(make('h2', 'Koordinate eintippen'), close);
+    sheet.replaceChildren(head, ...typeSection(plan.typed));
+  } else {
+    const ready = started();
+    head.append(formatRow(ready), close);
+    const rest = make('fieldset') as HTMLFieldSetElement;
+    rest.disabled = !ready;
+    rest.append(...(mode === 'vars' ? limitSection() : []), ...saveSection());
+    if (!ready) rest.append(make('p', mode === 'vars' ? 'Geht, sobald Variablen gesetzt sind.' : 'Geht, sobald eine Rechnung gesetzt ist.', 'hint'));
+    sheet.replaceChildren(head, choose('Art', mode, [['vars', 'Variablen'], ['calc', 'Rechnung']], (m) => { setMode(m); renderInput(); renderSheet(); }),
+      ready ? againSection() : startSection(), rest, ...loadSection());
+  }
   if (!plan.typed || !sheet.open) return;
   sheet.querySelectorAll('button')[at]?.focus();
   if (!sheet.contains(document.activeElement) || document.activeElement === sheet) sheet.focus();
 }
 
-function newSection(): HTMLElement[] {
+function formatRow(locked: boolean): HTMLElement {
   const format = make('select') as HTMLSelectElement;
   format.id = 'sys';
-  format.append(...SYSTEM_IDS.map((id) => new Option(SYSTEMS[id].name, id)));
+  format.append(...SYSTEM_IDS.map((id) => new Option(SYSTEMS[id].name + (id === 'gmm' ? ' (Standard)' : ''), id)));
   format.value = plan.frame.sys;
-  format.addEventListener('change', () => { plan.frame = { ...plan.frame, sys: format.value as SystemId }; renderSheet(); });
+  format.disabled = locked;
+  format.addEventListener('change', () => { plan.frame = { ...plan.frame, sys: format.value as SystemId }; });
   const label = make('label', 'Format') as HTMLLabelElement;
   label.htmlFor = 'sys';
   const row = make('div', '', 'formatrow');
   row.append(label, format);
+  return row;
+}
+
+/** Von vorne beginnen, erst nach einer Rückfrage. */
+function againSection(): HTMLElement {
+  const box = make('div', '', 'again');
+  if (!asking) { box.append(button('Neu', () => { asking = true; renderSheet(); }, 'full')); return box; }
+  const row = make('div', '', 'two');
+  row.append(button('Nein', () => { asking = false; renderSheet(); }), button('Ja, neu beginnen', () => {
+    update(fromLatLon('gmm', START)!, '', { marks: {}, name: '', setup: { ...setup, base: null, me: null, around: 'off' } });
+    slot = SYSTEMS.gmm.first;
+    range = null;
+    solving = '';
+    allVars = false;
+    renderInput();
+    openPlan();
+    renderSheet();
+  }, 'danger'));
+  box.append(make('p', 'Bist du sicher? Die jetzige Eingabe wird geleert. Gespeicherte Stände bleiben.'), row);
+  return box;
+}
+
+function startSection(): HTMLElement {
   const go = make('div', '', 'two');
   const here = button('', () => withLocation(here, (f) => {
     const next = inSystem(f, plan.frame.sys);
     const other = next.sys === plan.frame.sys ? '' : `. ${SYSTEMS[plan.frame.sys].name} gilt hier nicht, darum ${SYSTEMS[next.sys].name}`;
-    newWaypoint(next, `Standort übernommen, auf ${Math.round(f.accuracy)} m genau${other}`, plan.mode);
+    newWaypoint(next, `Standort übernommen, auf ${Math.round(f.accuracy)} m genau${other}`, mode);
   }), 'primary');
   here.append(make('span', 'Standort'));
   go.append(here, button('Einfügen', () => {
@@ -784,16 +799,7 @@ function newSection(): HTMLElement[] {
     plan.error = '';
     renderSheet();
   }, 'primary'));
-  const out = [make('h3', 'Neu'), row, choose('Art', plan.mode, [['vars', 'Variablen'], ['calc', 'Rechnung']], (m) => { plan.mode = m; renderSheet(); }), go];
-  if (plan.frame.sys !== coord.sys || plan.mode !== mode) {
-    out.push(button('Jetzige Koordinate umstellen', () => {
-      if (plan.frame.sys !== coord.sys && !setSystem(plan.frame.sys)) return;
-      if (plan.mode !== mode) setMode(plan.mode);
-      sheet.close();
-      renderInput();
-    }, 'full'));
-  }
-  return out;
+  return go;
 }
 
 /** Jede Stelle ein Feld, darunter die Ziffern. */
@@ -845,10 +851,10 @@ function typeSection(typed: string[]): HTMLElement[] {
     const lead = c.sys === 'utm' || c.sys === 'lv95' ? [0, 1, first, first + 1] : [0, 1, first, first + 1, first + 2];
     const open = typed.filter((t) => !t).length;
     if (lead.some((i) => !typed[i])) plan.error = lead.length === 5 ? 'Bitte mindestens die Grad von beiden Zeilen eintippen.' : 'Bitte mindestens die ersten zwei Stellen beider Zeilen eintippen.';
-    else if (plan.mode === 'vars' && open > 8) plan.error = `Es sind noch ${open} Stellen leer, höchstens 8 können Variablen sein.`;
+    else if (mode === 'vars' && open > 8) plan.error = `Es sind noch ${open} Stellen leer, höchstens 8 können Variablen sein.`;
     else {
-      const next = fromTyped(plan.frame, typed, plan.mode);
-      if (next) { newWaypoint(next, 'Neuer Wegpunkt übernommen', plan.mode); return; }
+      const next = fromTyped(plan.frame, typed, mode);
+      if (next) { newWaypoint(next, 'Neuer Wegpunkt übernommen', mode); return; }
       plan.error = 'Diese Koordinate gibt es nicht. Bitte die Ziffern prüfen.';
     }
     renderSheet();
@@ -874,7 +880,7 @@ function typeSection(typed: string[]): HTMLElement[] {
   const error = make('p', plan.error, 'error');
   error.setAttribute('role', 'alert');
   out.push(make('p', slotName(plan.pos, c), 'now'), pad, under,
-    make('p', plan.mode === 'vars' ? 'Leere Stellen werden zu Variablen.' : 'Leere Stellen bekommen danach eine Rechnung.', 'hint'),
+    make('p', mode === 'vars' ? 'Leere Stellen werden zu Variablen.' : 'Leere Stellen bekommen danach eine Rechnung.', 'hint'),
     error, foot, button('Als Text einfügen', async () => {
       let text = '';
       try { text = await navigator.clipboard.readText(); } catch { /* nicht erlaubt: von Hand ins Feld einfügen */ }
@@ -905,7 +911,11 @@ function saveSection(): HTMLElement[] {
     renderSheet();
     toast(`«${n}» gespeichert`);
   });
-  const out: HTMLElement[] = [make('h2', 'Stand speichern'), form];
+  return [make('h2', 'Stand speichern'), form];
+}
+
+function loadSection(): HTMLElement[] {
+  const out: HTMLElement[] = [];
   const list = saves();
   if (list.length) out.push(make('h2', 'Stand laden'));
   for (const s of list) {
@@ -969,7 +979,7 @@ $('pasteok').addEventListener('click', () => {
   // Mit Variablen zählt das System, in dem sie geschrieben sind.
   const sys = sheet.open ? plan.frame.sys : coord.sys;
   const next = open || c.sys === sys ? c : inSystem(points(c)[0], sys);
-  newWaypoint(next, next.sys === sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`, sheet.open ? plan.mode : mode);
+  newWaypoint(next, next.sys === sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`, sheet.open ? mode : mode);
 });
 
 // ---------- Karte ----------

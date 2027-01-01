@@ -7,7 +7,7 @@ Reine Browser-App ohne Server. Karten kommen direkt von OpenStreetMap, OpenTopoM
 - `npm test` prüft Umrechnung, Einlesen und Variablen
 - `npm run build` schreibt die fertige Seite nach `dist/` (läuft in jedem Unterordner, der Standort braucht HTTPS)
 
-Eingabe: `N 47° 12.3A5 E 008° 32.1(A+2)3`. Gleiche Buchstaben gehören zusammen, `?` ist eine eigene Unbekannte, Rechnungen stehen in Klammern und füllen am Schluss alle restlichen Stellen: `12.(A*B)`. Mitten in der Zahl sagt `#2`, wie viele Stellen es sind: `(A*B)#25`. Das geht in jedem System: GMM, Dezimalgrad, Grad Minuten Sekunden, UTM und LV95 (`src/systems.ts`).
+Eingabe: `N 47° 12.3A5 E 008° 32.1(A+2)3`. Gleiche Buchstaben gehören zusammen, `?` ist eine eigene Unbekannte, Rechnungen stehen in Klammern und füllen am Schluss alle restlichen Stellen: `12.(A*B)`. Mitten in der Zahl sagt `#2`, wie viele Stellen es sind: `(A*B)#25`. In Rechnungen gehen + - * / ^ √ und Klammern. Das geht in jedem System: GMM, Dezimalgrad, Grad Minuten Sekunden, UTM und LV95 (`src/systems.ts`).
 
 Umkreis (`src/limit.ts`): Punkte ausserhalb eines Abstands zur Basis oder zum Standort fallen weg, unmögliche Ziffern werden rot. Bei Rechnungen ist er vorerst nicht wählbar.
 

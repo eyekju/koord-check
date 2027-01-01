@@ -1,7 +1,7 @@
 // Koordinaten Stelle für Stelle, in jedem der wählbaren Systeme.
 // Jede Stelle ist eine Ziffer oder eine Variable. Eine Rechnung füllt eine oder mehrere Stellen.
 // Dieselbe Variable darf mehrfach vorkommen, auch in beiden Zeilen.
-import { compile, type Vars } from './formula';
+import { compile, tidy, type Vars } from './formula';
 import { bandOf, SYSTEMS, type Frame, type LatLon, type SystemId } from './systems';
 
 /** Eine Rechnung, deren Ergebnis die Stellen ab at füllt, vorne mit Nullen ergänzt. Leerer Text: noch keine Rechnung. */
@@ -69,7 +69,7 @@ export function setBlock(c: Coord, from: number, to: number, text: string): Coor
     slots.splice(from, len, ...d.map(String));
   } else {
     for (let i = from; i <= to; i++) if (!/^\d$/.test(slots[i])) slots[i] = '0';
-    blocks.push({ at: from, len, text: text.toUpperCase().trim() });
+    blocks.push({ at: from, len, text: tidy(text) });
   }
   return withVars({ ...c, slots, blocks });
 }
@@ -82,6 +82,29 @@ function digitsOf(c: Coord, at: number, len: number, v: number): number[] | null
   if (!Number.isInteger(v) || v < 0 || v >= 10 ** len) return null;
   const d = [...String(v).padStart(len, '0')].map(Number);
   return d.every((x, k) => x <= maxDigit(c, at + k)) ? d : null;
+}
+
+/** Zahl für Hinweise, nie still gerundet: 1,414… */
+const show = (v: number): string => (Number.isInteger(v) ? String(v) : `${String(Math.trunc(v * 1000) / 1000).replace('.', ',')}${Number.isInteger(v * 1000) ? '' : '…'}`);
+
+/** Warum ein Ergebnis nicht in die Stellen passt. '' heisst: Es passt. */
+export function misfit(c: Coord, at: number, len: number, v: number): string {
+  if (!Number.isFinite(v)) return 'lässt sich nicht ausrechnen';
+  if (!Number.isInteger(v)) return `ergibt ${show(v)}, keine ganze Zahl`;
+  if (v < 0) return `ergibt ${v}, weniger als 0`;
+  if (v >= 10 ** len) return `ergibt ${v}, zu gross für ${len === 1 ? 'eine Stelle' : `${len} Stellen`}`;
+  return digitsOf(c, at, len, v) ? '' : `ergibt ${v}, hier geht höchstens ${Array.from({ length: len }, (_, k) => maxDigit(c, at + k)).join('')}`;
+}
+
+/** Hinweis, wenn Werte wegfallen, weil die Rechnung damit nicht aufgeht. */
+export function dropped(c: Coord, b: Block): string {
+  const f = compile(b.text);
+  if (!f || f.vars.reduce((n, v) => n * (c.vars[v]?.length ?? 0), 1) > MAX_COMBOS) return '';
+  const all = assign(c, f.vars);
+  const bad = all.flatMap((v) => { const why = misfit(c, b.at, b.len, f.run(v)); return why ? [{ v, why }] : []; });
+  if (bad.length === 0) return '';
+  const first = `${Object.entries(bad[0].v).map(([k, x]) => `${k} = ${x}`).join(', ')} ${bad[0].why}`;
+  return bad.length === all.length ? `Geht mit keinem Wert auf: ${first}.` : `${bad.length} von ${all.length} Varianten ${bad.length === 1 ? 'fällt' : 'fallen'} weg, z. B. ${first}.`;
 }
 
 /** Prüft alles und gleicht die Werte an: Stellen beginnen mit allen Ziffern, Rechnungen ohne Werte. */
@@ -226,7 +249,7 @@ export function commonGmm(list: LatLon[]): string {
 
 // Statt einer Ziffer darf eine Variable, ? oder (Rechnung) stehen: 12.3A(B+1)
 // Eine Rechnung am Schluss füllt die restlichen Stellen: 12.(A*B). Sonst sagt #2, wie viele es sind: (A*B)#2
-const V = '(?:[0-9A-Za-z?*_]|\\((?:[^()]|\\([^()]*\\))*\\)(?:#\\d)?)';
+const V = '(?:[0-9A-Za-z?*_]|\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)(?:#\\d)?)';
 const GAP = '[\\s,;/|]*';
 const DEG = '(?:\\s*[°º]\\s*|\\s+)';
 const MIN = `\\s*['’′´]`;
@@ -279,7 +302,7 @@ function build(f: Partial<Frame> & { sys: SystemId }, raw: string[]): Coord | nu
     const text = t.toUpperCase().replace(/^\((.*)\)(#\d)?$/, '$1').trim();
     const len = width(t);
     if (isCalc(t) && (len > 1 || text.length > 1)) {
-      blocks.push({ at: slots.length, len, text });
+      blocks.push({ at: slots.length, len, text: tidy(text) });
       slots.push(...Array<string>(len).fill('0'));
     } else slots.push(text);
   }
