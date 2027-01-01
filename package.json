@@ -9,6 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource/barlow": "^6.0.2",
     "leaflet": "^1.9.4"
   },
   "devDependencies": {
