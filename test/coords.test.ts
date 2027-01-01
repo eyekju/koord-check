@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { choices, combos, distance, dropBlock, dropped, format, fromLatLon, fromTyped, near, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
-import { compile } from '../src/formula';
+import { choices, combos, distance, dropBlock, format, fromLatLon, fromTyped, near, notes, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
+import { compile, whole } from '../src/formula';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
   const lat = points(c)[0].lat;
@@ -84,7 +84,7 @@ describe('Variablen und Rechnungen', () => {
     const c = all(parse('N 47° 12.3(A+4)5 E 008° 32.1(A*2)3')!);
     expect(usedVars(c)).toEqual(['A']);
     expect(points(c).map((p) => p.from[0].A)).toEqual([0, 1, 2, 3, 4]); // A*2 darf höchstens 9 sein
-    expect(points(all(parse('N 47° 12.3(A/2)5 E 008° 32.123')!)).map((p) => p.digits[5])).toEqual([0, 1, 2, 3, 4]);
+    expect(points(all(parse('N 47° 12.3(A/2)5 E 008° 32.123')!)).map((p) => p.digits[5])).toEqual([0, 1, 2, 3, 4, 5]); // 9/2 wird 5
   });
   it('gleicher Punkt aus mehreren Varianten zählt einmal', () => {
     const p = points(all(parse('N 47° 12.3(A+B)5 E 008° 32.123')!));
@@ -111,13 +111,22 @@ describe('Variablen und Rechnungen', () => {
     const c = setBlock(parse(REF)!, 4, 6, 'wurzel(A)')!;
     const b = c.blocks[0];
     expect(b.text).toBe('√(A)');
-    expect(dropped({ ...c, vars: { A: [4, 9] } }, b)).toBe('');
-    expect(dropped({ ...c, vars: { A: [2, 4] } }, b)).toBe('1 von 2 Varianten fällt weg, z. B. A = 2 ergibt 1,414…, keine ganze Zahl.');
-    expect(points({ ...c, vars: { A: [2, 4] } }).map((p) => p.digits.slice(4, 7).join(''))).toEqual(['002']);
-    expect(dropped({ ...c, vars: { A: [2] } }, b)).toMatch(/^Geht mit keinem Wert auf/);
+    const say = (A: number[], x = c) => notes({ ...x, vars: { A } }, x.blocks[0]);
+    expect(say([4, 9])).toEqual({ dropped: '', rounded: '' });
+    expect(say([2])).toEqual({ dropped: '', rounded: 'Gerundet: A = 2 ergibt 1,414… → 1' });
+    expect(say([4, 7]).rounded).toBe('Gerundet bei 1 von 2 Varianten, z. B. A = 7 ergibt 2,645… → 3');
+    expect(points({ ...c, vars: { A: [2, 7] } }).map((p) => p.digits.slice(4, 7).join(''))).toEqual(['001', '003']);
+    const n = setBlock(parse(REF)!, 4, 6, 'A-3')!;
+    expect(say([2, 4], n).dropped).toBe('1 von 2 Varianten fällt weg, z. B. A = 2 ergibt -1, weniger als 0.');
+    expect(say([2], n).dropped).toMatch(/^Geht mit keinem Wert auf/);
     const m = setBlock(parse(REF)!, 2, 3, 'A')!;
-    expect(dropped({ ...m, vars: { A: [61, 100] } }, m.blocks[0])).toMatch('A = 61 ergibt 61, hier geht höchstens 59');
+    expect(say([61, 100], m).dropped).toMatch('A = 61 ergibt 61, hier geht höchstens 59');
     expect(parse('N 47° 12.(√((A+B)*2)) E 008° 32.123')!.blocks[0]).toEqual({ at: 4, len: 3, text: '√((A+B)*2)' });
+  });
+  it('rundet erst das Endergebnis, ab ,5 auf', () => {
+    expect([whole(1.499), whole(2.5), whole(1.4999999999999998), whole(0), whole(-0.2), whole(NaN), whole(Infinity)]).toEqual([1, 3, 2, 0, null, null, null]);
+    const at = (t: string, len = 3) => setBlock(parse(REF)!, 4, 3 + len, t)?.slots.slice(4, 4 + len).join('') ?? null;
+    expect([at('7/2*2'), at('10/4'), at('1999/2'), at('√2*100')]).toEqual(['007', '003', null, '141']); // 999,5 wird 1000 und ist zu gross
   });
   it.each(['A^', '√', '', 'A+', '(A', 'AB', '2A', 'alert(1)', 'A;B', 'A+(', '()'])('lehnt ab: %s', (t) => expect(compile(t)).toBeNull());
 });

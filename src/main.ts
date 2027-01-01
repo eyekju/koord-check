@@ -5,10 +5,10 @@ import '@fontsource/barlow/latin-600.css';
 import '@fontsource/barlow/latin-700.css';
 import './style.css';
 import {
-  blockAt, choices, combos, commonGmm, distance, dropBlock, dropped, format, formatDistance, freeLetter, fromLatLon, fromTyped, isDigitVar, layout,
-  MAX_COMBOS, maxDigit, misfit, near, parse, points, restore, setBlock, setSlot, slotName, solve, usedVars, type Block, type Coord, type Point,
+  blockAt, choices, combos, commonGmm, distance, dropBlock, format, formatDistance, freeLetter, fromLatLon, fromTyped, isDigitVar, layout,
+  MAX_COMBOS, maxDigit, misfit, near, notes, parse, points, restore, setBlock, setSlot, show, slotName, solve, usedVars, type Block, type Coord, type Point,
 } from './coords';
-import { compile } from './formula';
+import { compile, whole } from './formula';
 import { LAYERS, tileLayer } from './layers';
 import { blockRange, inside, outside, varRange, type Circle } from './limit';
 import { boxOf, groups, load as loadFeatures } from './overpass';
@@ -448,6 +448,7 @@ function renderCalcEditor(): void {
     if (!f) { toast('Diese Rechnung kann ich nicht lesen. Beispiel: (A+B)*3, mit Malzeichen zwischen den Buchstaben.'); return; }
     const next = setBlock(coord, from, to, input.value);
     if (!next) { toast(`Das geht nicht: Die Rechnung ${misfit(coord, from, len, f.run({}))}`); return; }
+    if (f.vars.length === 0 && !Number.isInteger(f.run({}))) toast(`Gerundet: ${show(f.run({}))} → ${whole(f.run({}))}`);
     update(next);
     const open = next.blocks.find((b) => b.text === '');
     range = open ? { from: open.at, to: open.at + open.len - 1 } : null; // gleich die nächste fehlende
@@ -464,8 +465,8 @@ function renderCalcEditor(): void {
   if (same) row.append(button('Rechnung entfernen', () => { update(dropBlock(coord, same)); range = null; renderInput(); }));
   row.append(button('Abbrechen', () => { range = null; renderInput(); }));
   editor.replaceChildren(make('h2', blockName(from, len)), form, signs,
-    make('p', len === 1 ? 'Das Ergebnis muss eine einzelne Ziffer sein.'
-      : `Das Ergebnis füllt ${len} Stellen. Ist es kürzer, kommen vorne Nullen dazu: 7 wird ${'7'.padStart(len, '0')}.`, 'hint'), row);
+    make('p', len === 1 ? 'Das Ergebnis muss eine einzelne Ziffer sein. Kommastellen werden gerundet.'
+      : `Das Ergebnis füllt ${len} Stellen. Ist es kürzer, kommen vorne Nullen dazu: 7 wird ${'7'.padStart(len, '0')}. Kommastellen werden gerundet.`, 'hint'), row);
 }
 
 /** Alle Rechnungen und was im Umkreis noch herauskommen kann. */
@@ -478,8 +479,9 @@ function renderCalcs(): void {
   for (const b of [...coord.blocks].sort((x, y) => x.at - y.at)) {
     const e = button('', () => { range = { from: b.at, to: b.at + b.len - 1 }; renderInput(); $('sign').scrollIntoView(); }, 'calcitem');
     e.append(make('span', blockName(b.at, b.len)), make('b', b.text || 'Rechnung eintragen'));
-    const note = dropped(coord, b);
-    if (note) e.append(make('span', note, 'note'));
+    const { dropped, rounded } = notes(coord, b);
+    if (rounded) e.append(make('span', rounded, 'rounded'));
+    if (dropped) e.append(make('span', dropped, 'note'));
     const r = ring && blockRange(coord, b, ring);
     const pad = (n: number) => String(n).padStart(b.len, '0');
     if (r) e.append(make('span', r === 'none' ? 'Im Umkreis ist kein Ergebnis möglich' : `Im Umkreis: Ergebnis ${pad(r[0])} bis ${pad(r[1])}`, 'inring'));
