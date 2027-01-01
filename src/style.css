@@ -62,6 +62,8 @@ h2 { font-size: 16px; margin: 20px 0 8px; }
 /* Umschalter: eine Schiene, die gewählte Seite ist gefüllt */
 .switch { display: flex; gap: 3px; padding: 3px; background: #e6eee9; border: 1.5px solid var(--line); border-radius: 10px; }
 .switch button { flex: 1 1 auto; min-height: 46px; padding: 0 6px; border: 0; border-radius: 7px; background: none; }
+/* Zwei Umschalter untereinander sollen gleich geteilt sein. */
+.switch button:first-child:nth-last-child(2), .switch button:first-child:nth-last-child(2) + button { flex-basis: 0; }
 .switch button[aria-checked=true] { background: var(--fir); color: #fff; }
 .keys button.no { background: #fdeceb; border-color: #b00020; color: #b00020; text-decoration: line-through; }
 .keys button.no[aria-pressed=true] { background: #b00020; color: #fff; }
@@ -83,7 +85,7 @@ h2 { font-size: 16px; margin: 20px 0 8px; }
 .sheethead h2 { margin: 0; font-size: 20px; }
 .x { width: 48px; padding: 0; font-size: 24px; line-height: 1; flex: none; }
 .formatrow { flex: 1; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; }
-#sheet > .switch + .two { margin-top: 10px; }
+#sheet > .switch + .switch, #sheet > .switch + .full { margin-top: 10px; }
 #sheet label { margin: 0; }
 #sheet select { font: inherit; font-weight: 600; width: 100%; min-height: 48px; padding: 0 8px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
 .full { width: 100%; margin-top: 8px; }
