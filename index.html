@@ -22,7 +22,7 @@
     <section id="editor"></section>
     <section id="vars"></section>
   </div>
-  <div class="foot"><button id="show" class="primary"></button></div>
+  <div id="foot"><button class="undo" aria-label="Rückgängig" title="Rückgängig"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 4 3.5 8.5 8 13M4 8.5h10a5.5 5.5 0 0 1 0 11H8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button id="show" class="primary"></button></div>
 </main>
 
 <main id="result" hidden>
@@ -30,9 +30,10 @@
   <div class="tools">
     <button id="layers" aria-haspopup="true" aria-expanded="false">Karten</button>
     <button id="me">Ich</button>
+    <button class="undo" aria-label="Rückgängig" title="Rückgängig"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 4 3.5 8.5 8 13M4 8.5h10a5.5 5.5 0 0 1 0 11H8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
   <div id="layerlist" hidden></div>
-  <div class="bar">
+  <div id="bar">
     <div id="bardetail"></div>
     <div id="barstrip"></div>
     <div id="chips"></div>
@@ -48,6 +49,7 @@
     <div class="two"><button value="cancel" formnovalidate>Abbrechen</button><button id="pasteok" class="primary" type="button">Übernehmen</button></div>
   </form>
 </dialog>
+<section id="confirm" role="alertdialog" aria-label="Änderung bestätigen" hidden></section>
 <div id="toast" role="status" hidden></div>
 <script type="module" src="/src/main.ts"></script>
 </body>

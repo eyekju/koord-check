@@ -50,23 +50,75 @@ function save(): void {
 }
 
 let toastTimer = 0;
-function toast(text: string, action?: { label: string; run: () => void }): void {
+function toast(text: string): void {
   const t = $('toast');
-  t.replaceChildren(make('span', text));
-  if (action) t.append(button(action.label, () => { t.hidden = true; action.run(); }));
+  t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { t.hidden = true; }, action ? 8000 : 5000);
+  toastTimer = window.setTimeout(() => { t.hidden = true; }, 5000);
 }
 
-/** Ersetzt die ganze Koordinate und lässt das rückgängig machen. */
-function replace(next: Coord, message: string): void {
-  const old = coord;
+// ---------- Ändern und rückgängig machen ----------
+
+const past: Coord[] = [];
+let lastTag = '';
+let lastTime = 0;
+
+/** Jede Änderung läuft hier durch. Gleiche tags kurz nacheinander (ein Ziehen) sind ein Schritt. */
+function update(next: Coord, tag = ''): void {
+  const now = Date.now();
+  if (!tag || tag !== lastTag || now - lastTime > 800) past.push(coord);
+  if (past.length > 50) past.shift();
+  lastTag = tag;
+  lastTime = now;
   coord = next;
+  save();
+  closeConfirm();
+  paintUndo();
+}
+
+function undo(): void {
+  const old = past.pop();
+  if (!old) return;
+  lastTag = '';
+  coord = old;
   solving = '';
   save();
-  renderInput();
-  toast(message, { label: 'Rückgängig', run: () => { coord = old; save(); renderInput(); } });
+  closeConfirm();
+  paintUndo();
+  renderView();
+}
+
+function paintUndo(): void {
+  document.querySelectorAll<HTMLButtonElement>('.undo').forEach((b) => { b.disabled = past.length === 0; });
+}
+
+const closeConfirm = (): void => { $('confirm').hidden = true; };
+
+/** Bleibt stehen, bis man sich entscheidet. Weiterarbeiten gilt als Annehmen. */
+function confirmChange(text: string): void {
+  const c = $('confirm');
+  const row = make('div', '', 'two');
+  row.append(button('Rückgängig', undo), button('Annehmen', () => { closeConfirm(); keepVisible(); }, 'primary'));
+  c.replaceChildren(make('p', text), row);
+  c.hidden = false;
+  if ($('result').hidden) $('input').insertBefore(c, $('foot'));
+  else { $('bar').prepend(c); keepVisible(); }
+}
+
+/** Ersetzt die ganze Koordinate und fragt nach. */
+function replace(next: Coord, message: string): void {
+  update(next);
+  solving = '';
+  renderView();
+  confirmChange(message);
+}
+
+function renderView(): void {
+  if ($('result').hidden) { renderInput(); return; }
+  if (!usedVars(coord.slots).includes(openVar)) openVar = '';
+  refresh();
+  renderBar();
 }
 
 // ---------- Eingabe ----------
@@ -82,16 +134,16 @@ function renderSign(): void {
     return b;
   };
   const cells = (a: number, n: number) => Array.from({ length: n }, (_, k) => cell(a + k));
-  const hemi = (text: string, flip: () => void) => {
-    const b = button(text, () => { flip(); save(); renderInput(); }, 'hemi');
+  const hemi = (text: string, flipped: Partial<Coord>) => {
+    const b = button(text, () => { update({ ...coord, ...flipped }); renderInput(); }, 'hemi');
     b.setAttribute('aria-label', `Himmelsrichtung ${text}, antippen zum Wechseln`);
     return b;
   };
   $('north').replaceChildren(
-    hemi(coord.ns, () => { coord = { ...coord, ns: coord.ns === 'N' ? 'S' : 'N' }; }),
+    hemi(coord.ns, { ns: coord.ns === 'N' ? 'S' : 'N' }),
     ...cells(0, 2), make('span', '°'), ...cells(2, 2), make('span', '.'), ...cells(4, 3));
   $('east').replaceChildren(
-    hemi(coord.ew, () => { coord = { ...coord, ew: coord.ew === 'E' ? 'W' : 'E' }; }),
+    hemi(coord.ew, { ew: coord.ew === 'E' ? 'W' : 'E' }),
     ...cells(LAT, 3), make('span', '°'), ...cells(10, 2), make('span', '.'), ...cells(12, 3));
 }
 
@@ -101,8 +153,7 @@ function change(i: number, text: string): boolean {
     toast(compile(text) ? `Höchstens ${MAX_VARS} verschiedene Variablen` : 'Diese Rechnung kann ich nicht lesen');
     return false;
   }
-  coord = next;
-  save();
+  update(next);
   return true;
 }
 
@@ -168,7 +219,7 @@ function renderVars(): void {
   box.replaceChildren();
   for (const n of usedVars(coord.slots)) {
     const all = choices(coord, n);
-    const set = (v: number[]) => { coord = { ...coord, vars: { ...coord.vars, [n]: v } }; save(); };
+    const set = (v: number[], tag = '') => update({ ...coord, vars: { ...coord.vars, [n]: v } }, tag);
     const head = make('div', '', 'varhead');
     head.append(make('h2', `Variable ${n}`),
       button('Alle', () => { set(all); renderVars(); renderShow(); }),
@@ -177,7 +228,7 @@ function renderVars(): void {
     const s = button('Lösung', () => { solving = n; renderVars(); });
     s.setAttribute('aria-label', `Lösung für ${n} einsetzen`);
     head.append(s);
-    box.append(head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v); renderShow(); }));
+    box.append(head, strip(all, coord.vars[n], `Mögliche Ziffern für ${n}`, (v) => { set(v, n); renderShow(); }));
   }
   if (box.childElementCount) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'));
 }
@@ -283,9 +334,13 @@ function drawHere(): void {
 
 function renderDetail(): void {
   fillDetail();
-  // Die Leiste kann wachsen: Der gewählte Punkt darf nicht dahinter verschwinden.
+  keepVisible();
+}
+
+/** Die Leiste kann wachsen: Der gewählte Punkt darf nicht dahinter verschwinden. */
+function keepVisible(): void {
   map?.invalidateSize({ pan: false });
-  if (chosen && map?.getZoom() !== undefined) map.panInside([chosen.lat, chosen.lon], { padding: [30, 40] });
+  if (chosen && map?.getZoom() !== undefined) map.panInside([chosen.lat, chosen.lon], { padding: [30, 40], animate: false });
 }
 
 function fillDetail(): void {
@@ -303,17 +358,7 @@ function fillDetail(): void {
   if (usedVars(coord.slots).length === 0) return;
   const { digits } = chosen;
   d.prepend(button('Lösung', () => {
-    const fixed: Coord = { ...coord, slots: digits.map(String), vars: {} };
-    const old = coord;
-    coord = fixed;
-    openVar = '';
-    save();
-    refresh();
-    renderBar();
-    toast('Lösung übernommen, Variablen entfernt', {
-      label: 'Rückgängig',
-      run: () => { coord = old; save(); if ($('result').hidden) renderInput(); else { refresh(); renderBar(); } },
-    });
+    replace({ ...coord, slots: digits.map(String), vars: {} }, 'Lösung übernommen, Variablen entfernt');
   }, 'take'));
 }
 
@@ -338,8 +383,7 @@ function renderBar(): void {
   renderChips();
   $('barstrip').replaceChildren(...(openVar
     ? [strip(choices(coord, openVar), coord.vars[openVar], `Mögliche Ziffern für ${openVar}`, (v) => {
-      coord = { ...coord, vars: { ...coord.vars, [openVar]: v } };
-      save();
+      update({ ...coord, vars: { ...coord.vars, [openVar]: v } }, openVar);
       refresh();
     })] : []));
   map?.invalidateSize();
@@ -356,6 +400,7 @@ function refresh(): void {
 }
 
 function showMap(): void {
+  closeConfirm();
   ($('input')).hidden = true;
   ($('result')).hidden = false;
   if (!map) {
@@ -390,6 +435,7 @@ function showMap(): void {
 }
 
 function showInput(): void {
+  closeConfirm();
   ($('result')).hidden = true;
   ($('input')).hidden = false;
   renderInput();
@@ -418,5 +464,8 @@ $('me').addEventListener('click', () => withLocation($('me'), (f) => {
   map!.fitBounds(b, FIT);
 }));
 
+document.querySelectorAll('.undo').forEach((b) => b.addEventListener('click', undo));
+
 load();
+paintUndo();
 renderInput();
