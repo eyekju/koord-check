@@ -6,6 +6,7 @@ import {
   parse, points, setSlot, slotName, solve, usedVars, type Coord, type Point,
 } from './coords';
 import { compile } from './formula';
+import { FORMATS, show, type FormatId } from './formats';
 import { LAYERS, tileLayer } from './layers';
 import { boxOf, groups, load as loadFeatures } from './overpass';
 import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './rate';
@@ -34,6 +35,7 @@ const START = fromDecimal(46.95, 7.4333333);
 let coord: Coord = START;
 let slot = 4;
 let layer = 0;
+let extra: FormatId = '';
 let fix: Fix | null = null;
 /** Von Hand gesetzt: passt, abgesucht oder ausgeblendet. Schlüssel ist die ganze Koordinate. */
 type Mark = 'fits' | 'searched' | 'hidden';
@@ -49,11 +51,12 @@ function load(): void {
     const c = s.coord as Coord;
     if (c.slots.length === 15 && setSlot(c, 0, c.slots[0])) coord = setSlot(c, 0, c.slots[0])!;
     if (LAYERS[s.layer]) layer = s.layer;
+    if (FORMATS.some(([id]) => id === s.extra)) extra = s.extra;
     for (const [k, v] of Object.entries(s.marks ?? {})) if (v === 'fits' || v === 'searched' || v === 'hidden') marks[k] = v;
   } catch { /* ohne Speicher starten */ }
 }
 function save(): void {
-  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks })); } catch { /* privat surfen */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks, extra })); } catch { /* privat surfen */ }
 }
 
 let toastTimer = 0;
@@ -153,6 +156,8 @@ function renderSign(): void {
   $('east').replaceChildren(
     hemi(coord.ew, { ew: coord.ew === 'E' ? 'W' : 'E' }),
     ...cells(LAT, 3), make('span', '°'), ...cells(10, 2), make('span', '.'), ...cells(12, 3));
+  const p = usedVars(coord.slots).length === 0 ? points(coord)[0] : undefined;
+  $('extra').textContent = !extra ? '' : p ? show(extra, p.lat, p.lon) : 'Auf der Karte beim gewählten Punkt';
 }
 
 function change(i: number, text: string): boolean {
@@ -509,7 +514,7 @@ function fillDetail(): void {
   const info = [Object.entries(chosen.from[0]).map(([k, v]) => `${k}=${v}`).join(', ')];
   if (chosen.from.length > 1) info[0] += ` (und ${chosen.from.length - 1} weitere Varianten)`;
   if (fix) info.push(`${formatDistance(distance(fix, chosen))} von dir`);
-  d.replaceChildren(make('b', `${f.north} ${f.east}`), make('span', info.filter(Boolean).join(' · ')));
+  d.replaceChildren(make('b', `${f.north} ${f.east}`), ...(extra ? [make('span', show(extra, chosen.lat, chosen.lon), 'extra')] : []), make('span', info.filter(Boolean).join(' · ')));
   if (mark === 'searched') d.append(make('div', 'Abgesucht, nichts gefunden', 'why'));
   else if (mark !== 'fits' && rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
   else if (mark !== 'fits' && rateState === 'failed') d.append(retry());
@@ -638,6 +643,11 @@ $('me').addEventListener('click', () => withLocation($('me'), (f) => {
 
 document.querySelectorAll('.undo').forEach((b) => b.addEventListener('click', undo));
 
+const pick = $<HTMLSelectElement>('format');
+pick.append(...FORMATS.map(([id, name]) => new Option(name, id)));
+pick.addEventListener('change', () => { extra = pick.value as FormatId; save(); renderSign(); });
+
 load();
+pick.value = extra;
 paintUndo();
 renderInput();

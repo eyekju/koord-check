@@ -21,6 +21,10 @@ export const LAYERS: Def[] = [
     url: 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg',
     attribution: SWISSTOPO,
   },
+  {
+    name: 'CyclOSM', url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', max: 20, sub: 'abc',
+    attribution: `${OSM} | Darstellung: <a href="https://www.cyclosm.org">CyclOSM</a>, gehostet von <a href="https://openstreetmap.fr">OSM France</a>`,
+  },
 ];
 
 /** maxNativeZoom lässt Leaflet darüber hinaus vergrössern, statt leere Kacheln zu zeigen. */

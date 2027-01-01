@@ -48,6 +48,29 @@ way(pivot.a)[natural=water];relation(pivot.a)[natural=water];way(pivot.a)[landus
   return `[out:json][timeout:25][maxsize:134217728];\n${boxes.map(part).join('\n')}`;
 }
 
+// Antworten eine Woche behalten: schneller, schont die freien Dienste, und dieselbe Abfrage
+// kurz nacheinander lehnen sie ohnehin ab. Ohne Cache (altes Gerät) geht es einfach ohne.
+const STORE = 'overpass-1';
+const WEEK = 7 * 24 * 3600 * 1000;
+const cacheKey = (q: string) => `https://cache.invalid/?${encodeURIComponent(q)}`;
+
+async function remembered(q: string): Promise<string | null> {
+  try {
+    const hit = await (await caches.open(STORE)).match(cacheKey(q));
+    return hit && Date.now() - Number(hit.headers.get('x-time')) < WEEK ? await hit.text() : null;
+  } catch { return null; }
+}
+async function remember(q: string, text: string): Promise<void> {
+  try {
+    const c = await caches.open(STORE);
+    await c.put(cacheKey(q), new Response(text, { headers: { 'x-time': String(Date.now()) } }));
+    const keys = await c.keys();
+    for (const old of keys.slice(0, Math.max(0, keys.length - 20))) await c.delete(old);
+  } catch { /* ohne Cache weiter */ }
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 let loaded: { boxes: Box[]; features: Feature[] } | null = null;
 
 /** Lädt nur, wenn die Punkte nicht schon vom letzten Mal abgedeckt sind. */
@@ -56,9 +79,19 @@ export async function load(points: LatLon[][], signal: AbortSignal): Promise<Fea
   const boxes = points.map((g) => boxOf(g));
   // Etwas Rand mehr merken wir nicht: abgedeckt ist nur der Bereich ohne den Zuschlag.
   const inner = points.map((g) => boxOf(g, 1));
-  const body = new URLSearchParams({ data: query(boxes) });
+  const q = query(boxes);
+  const old = await remembered(q);
+  if (old) {
+    const features = readOverpass(JSON.parse(old));
+    loaded = { boxes: inner, features };
+    return features;
+  }
+  const body = new URLSearchParams({ data: q });
   let problem: unknown;
-  for (const url of SERVERS) {
+  // Beide Dienste sind manchmal kurz ausgelastet, darum nach einer Pause eine zweite Runde.
+  for (const [i, url] of [...SERVERS, ...SERVERS].entries()) {
+    if (i === SERVERS.length) await pause(3000);
+    if (signal.aborted) throw new DOMException('', 'AbortError');
     const stop = new AbortController();
     const abort = () => stop.abort();
     signal.addEventListener('abort', abort);
@@ -66,11 +99,13 @@ export async function load(points: LatLon[][], signal: AbortSignal): Promise<Fea
     try {
       const res = await fetch(url, { method: 'POST', body, signal: stop.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
+      const text = await res.text();
+      const json = JSON.parse(text);
       // Overpass meldet abgebrochene Abfragen mit Status 200 und einer Bemerkung.
       if (/error|timed out/i.test(json.remark ?? '')) throw new Error(json.remark);
       const features = readOverpass(json);
       loaded = { boxes: inner, features };
+      void remember(q, text);
       return features;
     } catch (e) {
       if (signal.aborted) throw e;
