@@ -10,7 +10,7 @@ import {
 } from './coords';
 import { compile, whole } from './formula';
 import { LAYERS, tileLayer } from './layers';
-import { blockRange, inside, outside, varRange, type Circle } from './limit';
+import { blockRange, fits, inside, outside, varRange, type Circle, type Fit } from './limit';
 import { boxOf, groups, load as loadFeatures } from './overpass';
 import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './rate';
 import { dropSave, findSave, putSave, saves } from './saves';
@@ -18,7 +18,7 @@ import { COLOR, icon, shape } from './shape';
 import { strip } from './strip';
 import { SYSTEM_IDS, SYSTEMS, type Frame, type LatLon, type SystemId } from './systems';
 import { biotope, steepness } from './terrain';
-import { summary, valueList } from './values';
+import { ANY_VALUE, MAX_CHIPS, spans, summary, valueList } from './values';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const make = (tag: string, text = '', cls = '') => {
@@ -63,9 +63,7 @@ let range: { from: number; to: number } | null = null;
 interface Setup { base: LatLon | null; around: 'off' | 'base' | 'me'; me: LatLon | null; size: number; unit: 'm' | 'km' }
 let setup: Setup = { base: null, around: 'off', me: null, size: 3, unit: 'km' };
 
-/** Bei Rechnungen gibt es den Umkreis vorerst nicht. */
 function circle(): Circle | null {
-  if (mode === 'calc') return null;
   const at = setup.around === 'base' ? setup.base : setup.around === 'me' ? setup.me : null;
   return at && setup.size > 0 ? { at, radius: setup.size * (setup.unit === 'km' ? 1000 : 1) } : null;
 }
@@ -553,23 +551,85 @@ function calcVar(n: string): HTMLElement[] {
     renderInput();
     document.getElementById(`value-${n}`)?.focus(); // gleich den nächsten Wert eintragen
   };
-  const out = [head, valueList(n, coord.vars[n], set, toast)];
-  const ring = circle();
-  // Nur als Hilfe, solange nichts eingetragen ist: eigene Werte soll ein Tipp nicht überschreiben.
-  const fits = ring && coord.vars[n].length === 0 && varRange(coord, n, ring);
-  if (fits) {
-    const row = make('div', '', 'fits');
-    const span = summary(fits);
-    row.append(make('span', fits.length === 0 ? 'Im Umkreis ist kein Wert möglich'
-      : `Im Umkreis möglich: ${/Werte/.test(span) ? `${span} von ${fits[0]} bis ${fits[fits.length - 1]}` : span}`));
-    if (fits.length > 0 && fits.length <= 500) {
-      const b = button('Übernehmen', () => { update({ ...coord, vars: { ...coord.vars, [n]: fits } }); renderInput(); });
-      b.setAttribute('aria-label', `Mögliche Werte für ${n} übernehmen`);
-      row.append(b);
+  const ring = make('div', '', 'ringinfo'); // füllt paintCalc
+  const box = valueList(n, coord.vars[n], set, toast);
+  box.dataset.calc = n;
+  box.append(ring);
+  return [head, box];
+}
+
+const FIT_TEXT: Record<Fit, string> = {
+  yes: 'liegt auf jeden Fall im Umkreis', some: 'nur mit einem Teil der anderen Werte im Umkreis', no: 'nie im Umkreis',
+};
+const FITS: Fit[] = ['yes', 'some', 'no'];
+
+/** Im Weg «Rechnung»: Werte nach dem Umkreis färben und im Feld sagen, welche Zahlen noch gehen. */
+function paintCalc(): void {
+  const legend = $('input').querySelector('.fitlegend');
+  const ring = mode === 'calc' ? circle() : null;
+  legend?.replaceChildren();
+  if (!ring || !legend) return;
+  const { of, complete } = fits(coord, ring);
+  const used = new Set<Fit>();
+  document.querySelectorAll<HTMLElement>('#input [data-calc]').forEach((box) => {
+    const n = box.dataset.calc!;
+    const info = box.querySelector('.ringinfo')!;
+    info.replaceChildren();
+    const { text, note, fill } = rangeText(n, varRange(coord, n, ring));
+    const input = box.querySelector('input')!;
+    input.placeholder = text || ANY_VALUE;
+    input.classList.toggle('ranged', text !== '');
+    input.setAttribute('aria-label', `Möglicher Wert für ${n}${text ? `. ${text}` : ''}`);
+    const fit = of[n] ?? new Map<number, Fit>();
+    for (const b of box.querySelectorAll<HTMLElement>('[data-value]')) {
+      const f = fit.get(Number(b.dataset.value));
+      if (f) { b.classList.add(f); used.add(f); b.setAttribute('aria-label', `Wert ${b.dataset.value} entfernen, ${FIT_TEXT[f]}`); }
     }
-    out.push(row);
+    // Viele Werte stehen nicht einzeln da, darum je Farbe die Bereiche.
+    if (coord.vars[n].length > MAX_CHIPS) {
+      for (const f of FITS) {
+        const v = coord.vars[n].filter((x) => fit.get(x) === f);
+        if (v.length) { used.add(f); const e = make('p', '', `fitrow ${f}`); e.append(make('span', spans(v))); info.append(e); }
+      }
+    }
+    if (note) {
+      const row = make('div', '', 'fits');
+      row.append(make('span', note));
+      if (fill) {
+        const b = button('Übernehmen', () => { update({ ...coord, vars: { ...coord.vars, [n]: fill } }); renderInput(); });
+        b.setAttribute('aria-label', `Mögliche Werte für ${n} übernehmen`);
+        row.append(b);
+      }
+      info.append(row);
+    }
+  });
+  // Auch die Ziffern direkt in der Koordinate, aber nur die gewählten.
+  document.querySelectorAll<HTMLElement>('#input #vars [data-var]').forEach((row) => {
+    for (const b of row.querySelectorAll('button')) {
+      const f = b.getAttribute('aria-pressed') === 'true' ? of[row.dataset.var!]?.get(Number(b.textContent)) : undefined;
+      for (const k of ['yes', 'some'] as const) b.classList.toggle(k, f === k);
+      if (f) used.add(f);
+      if (f === 'yes' || f === 'some') b.setAttribute('aria-label', `${b.textContent}, ${FIT_TEXT[f]}`);
+    }
+  });
+  legend.append(...FITS.filter((f) => used.has(f)).map((f) => make('p', { yes: 'Grün: ', some: 'Gelb: ', no: 'Rot: ' }[f] + FIT_TEXT[f], `fitrow ${f}`)));
+  if (!complete && usedVars(coord).some((n) => coord.vars[n].length)) {
+    legend.append(make('p', combos(coord) > MAX_COMBOS ? 'Zu viele Kombinationen zum Durchrechnen. Darum ist nur rot, was sicher nicht geht.'
+      : 'Grün und Gelb erscheinen, sobald alle Rechnungen und Werte eingetragen sind.', 'hint'));
   }
-  return out;
+}
+
+/** Was im leeren Feld und darunter steht. fill: Werte, die sich auf einen Tipp übernehmen lassen. */
+function rangeText(n: string, r: ReturnType<typeof varRange>): { text: string; note: string; fill?: number[] } {
+  if (r === null) return { text: '', note: '' };
+  if (r === 'none') return { text: '', note: 'Im Umkreis ist kein Wert möglich.' };
+  const text = r.from === r.to ? `Wert muss ${r.from} sein` : `Wert muss eine Zahl von ${r.from} bis ${r.to} sein`;
+  // Eigene Werte soll ein Tipp nicht überschreiben.
+  const fill = r.values && r.values.length <= 500 && coord.vars[n].length === 0 ? r.values : undefined;
+  const gaps = r.values && r.values.length < r.to - r.from + 1;
+  const note = gaps ? `Nicht jede Zahl dazwischen geht. Möglich: ${spans(r.values!)}.`
+    : r.values ? (fill ? `Möglich: ${spans(r.values)}.` : '') : r.from === r.to ? '' : 'Grobe Grenzen: Nicht jede Zahl dazwischen muss gehen.';
+  return { text, note, fill };
 }
 
 function renderVars(): void {
@@ -584,6 +644,7 @@ function renderVars(): void {
     if (!allVars) return;
   }
   for (const n of names) box.append(...(isDigitVar(coord, n) ? digitVar(n) : calcVar(n)));
+  if (mode === 'calc') box.append(make('div', '', 'fitlegend'));
   if (names.some((n) => isDigitVar(coord, n))) box.append(make('p', 'Antippen für einzelne Ziffern, ziehen für von–bis.', 'hint'), make('p', '', 'hint nohint'));
 }
 
@@ -602,7 +663,8 @@ function paintOutside(): void {
     }
   });
   const hint = document.querySelector('.nohint');
-  if (hint) hint.textContent = some ? 'Rot: Damit liegt kein Punkt im Umkreis.' : '';
+  if (hint) hint.textContent = some && mode === 'vars' ? 'Rot: Damit liegt kein Punkt im Umkreis.' : '';
+  paintCalc();
 }
 
 // ---------- Umkreis ----------
@@ -666,7 +728,7 @@ function renderShow(): void {
   const count = document.querySelector('#sheet .count');
   if (count) count.textContent = ringText();
   const ring = $<HTMLButtonElement>('ring');
-  ring.hidden = mode === 'calc' || setup.around === 'off';
+  ring.hidden = setup.around === 'off';
   ring.textContent = circle() ? `Umkreis ${String(setup.size).replace('.', ',')} ${setup.unit} um ${setup.around === 'base' ? 'Basis' : 'Standort'}${total ? `: ${near} von ${total} Punkten` : ''}`
     : 'Umkreis noch nicht vollständig';
   paintOutside();
@@ -769,7 +831,7 @@ function renderSheet(): void {
     head.append(formatRow(ready), close);
     const rest = make('fieldset') as HTMLFieldSetElement;
     rest.disabled = !ready;
-    rest.append(...(mode === 'vars' ? limitSection() : []), ...saveSection());
+    rest.append(...limitSection(), ...saveSection());
     if (!ready) rest.append(make('p', mode === 'vars' ? 'Geht, sobald Variablen gesetzt sind.' : 'Geht, sobald eine Rechnung gesetzt ist.', 'hint'));
     sheet.replaceChildren(head, choose('Art', mode, [['vars', 'Variablen'], ['calc', 'Rechnung']], (m) => { setMode(m); renderInput(); renderSheet(); }),
       ...(ready ? [againSection()] : startSection()), rest, ...loadSection());

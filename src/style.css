@@ -131,6 +131,29 @@ h2 { font-size: 16px; margin: 20px 0 8px; }
 .calcitem .inring { color: var(--ink); }
 .values { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .values button { min-height: 44px; font-variant-numeric: tabular-nums; }
+.values .yes, .fitrow.yes { background: #e2f3e7; border-color: #1d7a45; color: #114a2a; }
+.values .some, .fitrow.some { background: #fff3c9; border-color: #a87a00; color: #564000; }
+.values .no, .fitrow.no { background: #fdeceb; border-color: #b00020; color: #b00020; }
+.values .no span, .fitrow.no span { text-decoration: line-through; }
+.values .yes::before, .fitrow.yes::before { content: '✓ '; }
+.values .some::before, .fitrow.some::before { content: '~ '; }
+.fitrow { margin: 6px 0 0; padding: 5px 10px; border: 1.5px solid; border-radius: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.fitlegend { margin-top: 16px; }
+.keys button.yes { background: #1d7a45; border-color: #1d7a45; }
+.keys button.some { background: #ffd95c; border-color: #a87a00; color: var(--ink); }
+.keys button:is(.yes, .some) { position: relative; }
+.keys button:is(.yes, .some)::after { content: '✓'; position: absolute; left: 0; right: 0; bottom: 1px; font-size: 11px; line-height: 1; }
+.keys button.some::after { content: '~'; }
+input.ranged::placeholder { font-size: 14px; }
+/* Der Satz im Feld braucht die ganze Breite: «Hinzufügen» rückt in die Zeile mit den Werten. */
+@media (max-width: 479px) {
+  [data-calc]:has(.ranged) { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  [data-calc]:has(.ranged) > :is(form, .values) { display: contents; }
+  [data-calc]:has(.ranged) :is(input, .ringinfo) { flex: 1 0 100%; }
+  [data-calc]:has(.ranged) .ringinfo:empty { display: none; }
+  [data-calc]:has(.ranged) .ringinfo > :first-child { margin-top: 0; }
+  [data-calc]:has(.ranged) form button { min-height: 44px; }
+}
 .fits { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .fits button { flex: none; min-height: 44px; }
 .sizerow { display: grid; grid-template-columns: auto 1fr 84px; align-items: center; gap: 10px; margin-top: 10px; }
