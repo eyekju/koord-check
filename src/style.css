@@ -4,7 +4,7 @@
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--ink); font: 500 16px/1.4 Barlow, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
-main { height: 100dvh; display: flex; flex-direction: column; max-width: 640px; margin: 0 auto; position: relative; }
+main { height: var(--view, 100dvh); display: flex; flex-direction: column; max-width: 640px; margin: 0 auto; position: relative; }
 #result { max-width: none; }
 button { font: inherit; font-weight: 600; color: var(--ink); background: #fff; border: 1.5px solid var(--line); border-radius: 8px; min-height: 48px; padding: 0 14px; touch-action: manipulation; }
 button:active { background: #e6eee9; }
@@ -50,7 +50,10 @@ button:disabled { background: #e6ebe8; border-color: var(--line); color: var(--q
 #extra { margin-top: 8px; font-size: 14px; color: #dcebe3; line-height: 1.35; font-variant-numeric: tabular-nums; }
 #bardetail .extra { display: block; color: var(--ink); }
 
-.pad { flex: 1; overflow-y: auto; padding: 16px 16px 8px; }
+.low .bar { display: none; } /* mit offener Tastatur zählt jede Zeile, die Koordinate bleibt */
+.low .sign { padding: calc(6px + env(safe-area-inset-top)) 12px 6px; }
+.low #foot { display: none; }
+.pad { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 16px 16px 8px; }
 h2 { font-size: 16px; margin: 20px 0 8px; }
 .hint { margin: 6px 0 0; font-size: 14px; color: var(--quiet); }
 .keys { display: flex; gap: 3px; }
@@ -250,3 +253,8 @@ dialog .two { margin-top: 12px; }
 .signs2 .values button { width: 52px; padding: 0; }
 .texts dt { font-weight: 600; }
 .texts dd + dt { margin-top: 10px; }
+
+#installhelp h2 { margin: 0 0 8px; font-size: 20px; }
+#installhelp:focus-visible { outline: none; }
+#installhelp ol { margin: 0 0 8px; padding-left: 22px; }
+#installhelp li + li { margin-top: 6px; }

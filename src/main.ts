@@ -10,6 +10,7 @@ import {
 } from './coords';
 import { compile, whole } from './formula';
 import { setupMenu } from './help';
+import { setupInstall } from './install';
 import { LAYERS, tileLayer } from './layers';
 import { blockRange, fits, inside, outside, varRange, type Circle, type Fit } from './limit';
 import { boxOf, groups, load as loadFeatures } from './overpass';
@@ -395,7 +396,6 @@ function renderEditor(): void {
   const now = coord.slots[slot];
   const isVar = !/\d/.test(now);
   const keys = make('div', '', 'keys');
-  if (isVar) keys.dataset.var = now;
   for (let d = 0; d <= maxDigit(coord, slot); d++) {
     const b = button(String(d), () => {
       const next = setSlot(coord, slot, String(d))!;
@@ -423,6 +423,7 @@ function renderEditor(): void {
   toggle.setAttribute('aria-checked', String(on));
   toggle.append(make('span', 'Variable'), make('i'));
   row.append(toggle);
+  // Ziffern und Variable schliessen sich aus: Erst nach dem Ausschalten sind die Ziffern wieder da.
   if (!on) { $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, row); return; }
   const form = make('form') as HTMLFormElement;
   const input = textInput('letter', 'Buchstabe der Variable', isVar ? now : freeLetter(coord));
@@ -442,13 +443,17 @@ function renderEditor(): void {
     e.preventDefault();
     if (!/^[A-Z]$/i.test(input.value)) { toast('Bitte einen Buchstaben von A bis Z eintragen'); return; }
     if (!isVar) digitBefore.set(slot, now);
-    update(setSlot(coord, slot, input.value)!);
+    const n = input.value.toUpperCase();
+    const known = usedVars(coord).includes(n);
+    // Beim Umbenennen bleiben die Ziffern, die schon gewählt sind.
+    update(setSlot(isVar && !known ? { ...coord, vars: { ...coord.vars, [n]: coord.vars[now] } } : coord, slot, n)!);
     turning = -1;
+    allVars = true; // eine neue Variable hat noch keine Ziffern, die wählt man gleich darunter
     renderInput();
   });
   check();
   row.append(form);
-  $('editor').replaceChildren(make('h2', slotName(slot, coord)), keys, row, hint);
+  $('editor').replaceChildren(make('h2', slotName(slot, coord)), row, hint);
 }
 
 function renderCalcEditor(): void {
@@ -501,7 +506,7 @@ function renderCalcs(): void {
   box.append(make('h2', 'Rechnungen'));
   const ring = circle();
   for (const b of [...coord.blocks].sort((x, y) => x.at - y.at)) {
-    const e = button('', () => { range = { from: b.at, to: b.at + b.len - 1 }; renderInput(); $('sign').scrollIntoView(); }, 'calcitem');
+    const e = button('', () => { range = { from: b.at, to: b.at + b.len - 1 }; renderInput(); document.querySelector('.pad')!.scrollTop = 0; }, 'calcitem');
     e.append(make('span', blockName(b.at, b.len)), make('b', b.text || 'Rechnung eintragen'));
     const { dropped, rounded } = notes(coord, b);
     if (rounded) e.append(make('span', rounded, 'rounded'));
@@ -712,7 +717,7 @@ function limitSection(): HTMLElement[] {
 function ringText(): string {
   const { inside: near, total } = possible();
   return !circle() ? (setup.size > 0 ? 'Zuerst die Basis setzen, damit der Umkreis gilt.' : 'Abstand eintragen, damit der Umkreis gilt.')
-    : total ? `${near} von ${total} Punkten liegen im Umkreis.` : 'Noch zu viele Möglichkeiten zum Zählen.';
+    : total ? `${near} von ${total} Punkten liegen im Umkreis.` : combos(coord) === 0 ? 'Gezählt wird, sobald alle Variablen Werte haben.' : 'Noch zu viele Möglichkeiten zum Zählen.';
 }
 
 const inText = (p: LatLon): string => { const c = inSystem(p); return format(c, c.slots, p.lat).join(' '); };
@@ -1454,6 +1459,23 @@ $('me').addEventListener('click', () => withLocation($('me'), (f) => {
 document.querySelectorAll('.undo').forEach((b) => b.addEventListener('click', undo));
 
 setupMenu();
+setupInstall();
+
+// Mit offener Tastatur bleibt nur der sichtbare Teil. Sonst schiebt das iPhone die Koordinate aus dem Bild.
+const view = window.visualViewport;
+const fitView = (): void => {
+  if (!view || view.scale > 1.01) return; // herangezoomt, nicht Tastatur
+  const root = document.documentElement;
+  root.style.setProperty('--view', `${view.height}px`);
+  root.classList.toggle('low', view.height < 480 && !!document.activeElement?.matches('input, textarea')); // im Querformat ohne Tastatur nicht
+  window.scrollTo(0, 0);
+};
+view?.addEventListener('resize', fitView);
+// Verzögert, damit sich beim Antippen eines Knopfs nichts unter dem Finger verschiebt.
+for (const e of ['focusin', 'focusout']) document.addEventListener(e, () => setTimeout(fitView, 250));
+view?.addEventListener('scroll', () => { if (view.scale <= 1.01 && view.offsetTop > 0) window.scrollTo(0, 0); });
+fitView();
+
 load();
 paintUndo();
 renderInput();

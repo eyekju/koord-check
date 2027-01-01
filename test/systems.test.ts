@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { commonGmm, distance, format, fromLatLon, maxDigit, parse, points, setSlot, type Coord } from '../src/coords';
+import { choices, commonGmm, distance, format, fromLatLon, maxDigit, parse, points, setSlot, type Coord } from '../src/coords';
 import { SYSTEM_IDS, type SystemId } from '../src/systems';
+import { open } from './open';
 
 const text = (c: Coord) => format(c, c.slots, points(c)[0].lat).join(' ').replace(/\u00a0/g, ' ');
 const BAAR = { lat: 47.20575, lon: 8.5353833 };
@@ -52,7 +53,7 @@ describe('Variablen in jedem System', () => {
     ['2683A93 1228B92', 'lv95', 100, 100, 100],
     ['32T 4648A3 52281B3', 'utm', 100, 10, 10],
   ] as [string, SystemId, number, number, number][])('%s', (t, sys, n, a, b) => {
-    const c = parse(t)!;
+    const c = open(parse(t)!);
     expect(c.sys).toBe(sys);
     const p = points(c);
     expect(p).toHaveLength(n);
@@ -61,14 +62,14 @@ describe('Variablen in jedem System', () => {
     expect(step[0]).toBeCloseTo(sys === 'utm' || sys === 'lv95' ? b : a, -Math.log10(a) + 1);
   });
   it('gekoppelt und mit Rechnung', () => {
-    expect(points(parse('2683(A+2)93 1228A92')!)).toHaveLength(8);
+    expect(points(open(parse('2683(A+2)93 1228A92')!))).toHaveLength(8);
   });
   it('Grenzen der Ziffern hängen vom System ab', () => {
     const dms = fromLatLon('dms', BAAR)!;
     expect([2, 4, 8, 11, 13].map((i) => maxDigit(dms, i))).toEqual([5, 5, 1, 5, 5]);
     expect(maxDigit(fromLatLon('dec', BAAR)!, 2)).toBe(9);
-    expect(setSlot(fromLatLon('lv95', BAAR)!, 0, 'A')!.vars.A).toHaveLength(10);
-    expect(points(setSlot(fromLatLon('lv95', BAAR)!, 0, 'A')!).length).toBeLessThan(5); // nur Werte in der Schweiz
+    expect(choices(setSlot(fromLatLon('lv95', BAAR)!, 0, 'A')!, 'A')).toHaveLength(10);
+    expect(points(open(setSlot(fromLatLon('lv95', BAAR)!, 0, 'A')!)).length).toBeLessThan(5); // nur Werte in der Schweiz
   });
   it.each([['32T 464813 5228133', 'utm'], ['E 2683093 N 1228892', 'lv95'], ['2 683 093 / 1 228 892', 'lv95'], ['47.20575, 8.53538', 'dec']] as [string, SystemId][])(
     'liest %s', (t, sys) => {
@@ -79,7 +80,7 @@ describe('Variablen in jedem System', () => {
 });
 
 it('GMM für mehrere Punkte zeigt ? wo sie sich unterscheiden', () => {
-  const g = commonGmm(points(parse('N 47° 12.3A5 E 008° 32.123')!)).replace(/\u00a0/g, ' ');
+  const g = commonGmm(points(open(parse('N 47° 12.3A5 E 008° 32.123')!))).replace(/\u00a0/g, ' ');
   expect(g).toBe('N 47° 12.3?5 E 008° 32.123');
   expect(commonGmm([])).toBe('');
 });

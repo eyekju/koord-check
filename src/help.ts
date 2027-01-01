@@ -33,7 +33,7 @@ const RESULTS = `
 <h3>Wenn keine Punkte kommen</h3>
 <p>Der grosse Knopf unten sagt, was fehlt.</p>
 <dl class="texts">
-  <dt>«Werte für A fehlen»</dt><dd>Trag bei A mindestens einen Wert ein.</dd>
+  <dt>«Werte für A fehlen»</dt><dd>Wähle bei A mindestens eine Ziffer oder trag einen Wert ein.</dd>
   <dt>«Es fehlt noch eine Rechnung»</dt><dd>Eine markierte Stelle hat noch keine Rechnung.</dd>
   <dt>«Zu viele Möglichkeiten» oder «… Punkte sind zu viele»</dt><dd>Die Karte zeigt höchstens 1000 Punkte. Schränke Werte ein oder setze einen Umkreis.</dd>
   <dt>«Kein Punkt im Umkreis»</dt><dd>Mit diesen Werten liegt alles ausserhalb. Prüfe Werte, Basis und Abstand.</dd>
@@ -55,8 +55,8 @@ const USE = `
 </ul>
 <p>Sobald etwas offen ist, steht das Format fest. «Neu» beginnt von vorne.</p>
 <h3>2. Variablen</h3>
-<p>Für einzelne unbekannte Ziffern. Tippe oben eine Stelle an, schalte «Variable» ein und speichere den Buchstaben. Gleicher Buchstabe heisst gleiche Ziffer.</p>
-<p>Unter «Alle Variablen einblenden» wählst du, welche Ziffern noch möglich sind: antippen für einzelne, ziehen für von–bis.</p>
+<p>Für einzelne unbekannte Ziffern. Tippe oben eine Stelle an, schalte «Variable» ein und speichere den Buchstaben. Gleicher Buchstabe heisst gleiche Ziffer. Soll wieder eine feste Ziffer dort stehen, schalte «Variable» zuerst aus.</p>
+<p>Jede neue Variable beginnt ohne Ziffern. Wähle darunter, welche möglich sind: antippen für einzelne, ziehen für von–bis, «Alle» für 0 bis 9. «Variablen ausblenden» klappt die Liste zu.</p>
 <h3>3. Rechnung</h3>
 <p>Für Formeln aus dem Listing. Markiere oben die erste und die letzte Stelle und gib die Rechnung ein, zum Beispiel <b>A*B+12</b>. Darunter trägst du für jede Variable die möglichen Werte ein, zum Beispiel <b>12</b> oder <b>10-20</b>.</p>
 <ul>
@@ -77,6 +77,8 @@ const USE = `
 </ul>
 <h3>7. Speichern und laden</h3>
 <p>Unter «Bearbeiten» speicherst du den Stand mit einem Namen, zum Beispiel dem GC-Code, und lädst ihn dort wieder. Die Stände liegen nur in diesem Browser. Löschst du seine Daten, sind sie weg.</p>
+<h3>8. Als App installieren</h3>
+<p>Im Menü oben rechts auf «App installieren» tippen. Danach startet Finalfinder vom Startbildschirm und ohne Adresszeile.</p>
 <p>Karten und Bewertung brauchen Internet.</p>`;
 
 const RING = `

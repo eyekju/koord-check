@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { choices, combos, distance, dropBlock, format, fromLatLon, fromTyped, near, notes, parse, points, restore, setBlock, setSlot, solve, usedVars, type Coord } from '../src/coords';
 import { compile, whole } from '../src/formula';
+import { open } from './open';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
   const lat = points(c)[0].lat;
@@ -42,7 +43,8 @@ describe('Einlesen', () => {
     ['N 47.205 E 18.535', 'N 47° 12.300 E 018° 32.100'],
     ['-33.5, -70.25', 'S 33° 30.000 W 070° 15.000'],
   ])('%s', (input, out) => {
-    const c = parse(input);
+    const raw = parse(input);
+    const c = raw && open(raw);
     expect(c && text(points(c).length === 1 ? fromLatLon('gmm', points(c)[0])! : c)).toBe(out);
   });
   it.each(['', 'Hallo', 'N 47° 72.345 E 008° 32.123', '91.0, 8.5', 'N 47° 7A.345 E 008° 32.123', 'N 47° 12.3456 E 008° 32.123'])(
@@ -50,7 +52,13 @@ describe('Einlesen', () => {
 });
 
 describe('Offene Stellen', () => {
-  const c = parse('N 47° 12.3A5 E 008° 32.1B3')!;
+  const c = open(parse('N 47° 12.3A5 E 008° 32.1B3')!);
+  it('beginnen ohne Ziffern', () => {
+    const x = parse('N 47° 12.3A5 E 008° 32.1B3')!;
+    expect(x.vars).toEqual({ A: [], B: [] });
+    expect(setSlot(x, 4, 'C')!.vars.C).toEqual([]);
+    expect(setSlot({ ...x, vars: { A: [2, 3], B: [] } }, 4, 'C')!.vars.A).toEqual([2, 3]);
+  });
   it('zwei offene Stellen ergeben 100 verschiedene Punkte im richtigen Abstand', () => {
     const p = points(c);
     expect(p).toHaveLength(100);
@@ -66,8 +74,8 @@ describe('Offene Stellen', () => {
   });
   it('Zehnerminuten gehen nur bis 5, zu viele Varianten rechnet sie nicht', () => {
     expect(choices(setSlot(c, 2, 'C')!, 'C')).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(points(parse('N 47° 12.ABC E 008° 32.123')!)).toHaveLength(1000);
-    const six = parse('N 47° 12.ABC E 008° 32.DEF')!;
+    expect(points(open(parse('N 47° 12.ABC E 008° 32.123')!))).toHaveLength(1000);
+    const six = open(parse('N 47° 12.ABC E 008° 32.DEF')!);
     expect(combos(six)).toBe(1e6);
     expect(points(six)).toHaveLength(0);
     expect(points({ ...six, vars: { A: [1], B: [2], C: [3], D: [4], E: [5], F: [6, 7] } })).toHaveLength(2);
@@ -76,7 +84,7 @@ describe('Offene Stellen', () => {
 
 describe('Variablen und Rechnungen', () => {
   it('dieselbe Variable in Nord und Ost läuft gemeinsam', () => {
-    const p = points(parse('N 47° 12.3A5 E 008° 32.1A3')!);
+    const p = points(open(parse('N 47° 12.3A5 E 008° 32.1A3')!));
     expect(p).toHaveLength(10);
     expect(p.every((x) => x.digits[5] === x.digits[13])).toBe(true);
   });
@@ -187,7 +195,8 @@ describe('Eintippen', () => {
   it('macht aus leeren Stellen Variablen', () => {
     const c = fromTyped(frame, typed, 'vars')!;
     expect(c.slots.join('')).toBe('4712AB500832CD3');
-    expect(combos(c)).toBe(10000);
+    expect(combos(c)).toBe(0);
+    expect(combos(open(c))).toBe(10000);
   });
   it('oder Blöcke, die noch eine Rechnung brauchen', () => {
     const c = fromTyped(frame, typed, 'calc')!;

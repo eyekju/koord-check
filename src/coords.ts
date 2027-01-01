@@ -117,16 +117,14 @@ export function notes(c: Coord, b: Block): { dropped: string; rounded: string } 
   return out;
 }
 
-/** Prüft alles und gleicht die Werte an: Stellen beginnen mit allen Ziffern, Rechnungen ohne Werte. */
+/** Prüft alles und gleicht die Werte an. Neue Variablen beginnen ohne Werte. */
 function withVars(c: Coord): Coord | null {
   if (c.slots.some((s) => !/^[0-9A-Z]$/.test(s)) || c.blocks.some((b) => b.text !== '' && !compile(b.text))) return null;
   const out: Coord = { ...c, vars: {} };
   for (const n of usedVars(c)) {
-    if (!isDigitVar(c, n)) { out.vars[n] = c.vars[n] ?? []; continue; }
-    const ok = choices(c, n);
-    const keep = c.vars[n]?.filter((d) => ok.includes(d));
-    // Werte aus einer Rechnung, die keine Ziffer sind, zählen hier nicht.
-    out.vars[n] = keep && (keep.length > 0 || c.vars[n].length === 0) ? keep : ok;
+    const ok = isDigitVar(c, n) ? choices(c, n) : null;
+    // Werte aus einer Rechnung, die keine Ziffer sind, zählen auf einer Stelle nicht.
+    out.vars[n] = (c.vars[n] ?? []).filter((d) => !ok || ok.includes(d));
   }
   return out;
 }
