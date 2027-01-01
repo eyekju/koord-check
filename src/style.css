@@ -38,7 +38,8 @@ button:disabled { background: #e6ebe8; border-color: var(--line); color: var(--q
 .sign.utm .hemi { flex-grow: 1.8; }
 
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.head h1 { margin: 0; font-size: 18px; font-weight: 700; }
+.head h1 { margin: 0; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.head h1 svg { flex: none; }
 .head select { font: inherit; font-weight: 600; color: #fff; background: var(--fir); border: 1.5px solid #7fa896; border-radius: 8px; min-height: 44px; padding: 0 8px; }
 .head option { color: var(--ink); background: #fff; }
 #extra:empty { display: none; }
