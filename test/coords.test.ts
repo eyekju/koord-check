@@ -1,26 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { choices, distance, format, fromDecimal, parse, points, setSlot, solve, usedVars } from '../src/coords';
+import { choices, distance, format, fromLatLon, parse, points, setSlot, solve, usedVars } from '../src/coords';
 import { compile } from '../src/formula';
 
 const text = (c: NonNullable<ReturnType<typeof parse>>) => {
-  const f = format(c, c.slots);
-  return `${f.north} ${f.east}`;
+  const lat = points(c)[0].lat;
+  return format(c, c.slots, lat).join(' ').replace(/\u00a0/g, ' ');
 };
 const REF = 'N 47° 12.345 E 008° 32.123';
 
 describe('Umrechnung', () => {
   it('rechnet Dezimalgrad in GMM und zurück', () => {
-    const c = fromDecimal(47.20575, 8.5353833);
+    const c = fromLatLon('gmm', { lat: 47.20575, lon: 8.5353833 })!;
     expect(text(c)).toBe(REF);
     const [p] = points(c);
     expect(p.lat).toBeCloseTo(47.20575, 6);
     expect(p.lon).toBeCloseTo(8.5353833, 5);
   });
   it('rundet 59.9999 Minuten auf das nächste Grad', () => {
-    expect(text(fromDecimal(46.9999999, 7.9999999))).toBe('N 47° 00.000 E 008° 00.000');
+    expect(text(fromLatLon('gmm', { lat: 46.9999999, lon: 7.9999999 })!)).toBe('N 47° 00.000 E 008° 00.000');
   });
   it('kann Süd und West', () => {
-    const c = fromDecimal(-33.5, -70.25);
+    const c = fromLatLon('gmm', { lat: -33.5, lon: -70.25 })!;
     expect(text(c)).toBe('S 33° 30.000 W 070° 15.000');
     expect(points(c)[0]).toMatchObject({ lat: -33.5, lon: -70.25 });
   });
@@ -37,10 +37,11 @@ describe('Einlesen', () => {
     [`47°12'20.7"N 8°32'07.4"E`, REF],
     ['N 47° 12.3A5 E 008° 32.1?3', 'N 47° 12.3A5 E 008° 32.1B3'],
     ['N 47° 12.345E 008° 32.123', REF],
+    ['N 47.205 E 18.535', 'N 47° 12.300 E 018° 32.100'],
     ['-33.5, -70.25', 'S 33° 30.000 W 070° 15.000'],
   ])('%s', (input, out) => {
     const c = parse(input);
-    expect(c && text(c)).toBe(out);
+    expect(c && text(points(c).length === 1 ? fromLatLon('gmm', points(c)[0])! : c)).toBe(out);
   });
   it.each(['', 'Hallo', 'N 47° 72.345 E 008° 32.123', '91.0, 8.5', 'N 47° AB.CDE E 008° 32.123', 'N 47° 12.3456 E 008° 32.123'])(
     'lehnt ab: %s', (t) => expect(parse(t)).toBeNull());

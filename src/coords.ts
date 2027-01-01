@@ -1,43 +1,31 @@
-// Koordinaten in GMM (Grad und Dezimalminuten) Stelle für Stelle.
+// Koordinaten Stelle für Stelle, in jedem der wählbaren Systeme.
 // Jede Stelle ist eine Ziffer, eine Variable oder eine Rechnung mit Variablen.
-// Dieselbe Variable darf mehrfach vorkommen, auch in Nord und Ost.
+// Dieselbe Variable darf mehrfach vorkommen, auch in beiden Zeilen.
 import { compile, type Vars } from './formula';
+import { bandOf, SYSTEMS, type Frame, type LatLon, type SystemId } from './systems';
 
-export interface Coord {
-  ns: 'N' | 'S';
-  ew: 'E' | 'W';
-  /** 7 Stellen Nord (GG MM mmm), dann 8 Stellen Ost (GGG MM mmm). */
+export interface Coord extends Frame {
+  /** Stellen der ersten und dann der zweiten Zeile. */
   slots: string[];
   /** Mögliche Werte je Variable. */
   vars: Record<string, number[]>;
 }
 
-export interface Point {
-  lat: number;
-  lon: number;
+export interface Point extends LatLon {
   digits: number[];
   /** Alle Variablen-Werte, die auf diesen Punkt führen. */
   from: Vars[];
 }
 
-export const LAT = 7;
 export const MAX_VARS = 3;
 
-const PLACE = ['Zehnergrad', 'Einergrad', 'Zehnerminute', 'Einerminute', '1. Nachkommastelle', '2. Nachkommastelle', '3. Nachkommastelle'];
-
 export function slotName(i: number, c: Coord): string {
-  const north = i < LAT;
-  const side = north ? (c.ns === 'N' ? 'Nord' : 'Süd') : c.ew === 'E' ? 'Ost' : 'West';
-  const place = north ? PLACE[i] : i === LAT ? 'Hundertergrad' : PLACE[i - LAT - 1];
-  return `${side}, ${place}`;
+  const [a, b] = SYSTEMS[c.sys].places;
+  if (c.sys === 'utm' || c.sys === 'lv95') return i < a.length ? `Ost, Stelle ${a[i]}` : `Nord, Stelle ${b[i - a.length]}`;
+  return i < a.length ? `${c.ns === 'N' ? 'Nord' : 'Süd'}, ${a[i]}` : `${c.ew === 'E' ? 'Ost' : 'West'}, ${b[i - a.length]}`;
 }
 
-/** Grösste sinnvolle Ziffer: Zehnerminuten enden bei 5, Hundertergrad bei 1. */
-export function maxDigit(i: number): number {
-  if (i === 2 || i === 10) return 5;
-  if (i === LAT) return 1;
-  return 9;
-}
+export const maxDigit = (c: Coord, i: number): number => SYSTEMS[c.sys].max[i] ?? 9;
 
 const upTo = (n: number): number[] => Array.from({ length: n + 1 }, (_, k) => k);
 
@@ -48,7 +36,7 @@ export function usedVars(slots: string[]): string[] {
 
 /** Ziffern, die für eine Variable überhaupt Sinn ergeben. */
 export function choices(c: Coord, name: string): number[] {
-  return upTo(Math.min(9, ...c.slots.flatMap((s, i) => (s === name ? [maxDigit(i)] : []))));
+  return upTo(Math.min(9, ...c.slots.flatMap((s, i) => (s === name ? [maxDigit(c, i)] : []))));
 }
 
 /** Ersetzt eine Stelle. null, wenn die Rechnung unlesbar ist oder es zu viele Variablen werden. */
@@ -80,7 +68,7 @@ export function solve(c: Coord, name: string, value: number): Coord | null {
     if (!f) return null;
     if (f.vars.length > 0) { slots.push(text); continue; }
     const d = f.run({});
-    if (!Number.isInteger(d) || d < 0 || d > maxDigit(i)) return null;
+    if (!Number.isInteger(d) || d < 0 || d > maxDigit(c, i)) return null;
     slots.push(String(d));
   }
   return withVars({ ...c, slots });
@@ -91,32 +79,10 @@ export function freeLetter(c: Coord): string {
   return [...'ABCDEFGHIJ'].find((l) => !used.includes(l)) ?? 'Z';
 }
 
-/** Grad * 60000 = Tausendstelminuten, damit das Runden nie 60.000 ergibt. */
-const axisDigits = (abs: number, degLen: number): string => {
-  const t = Math.round(abs * 60000);
-  const deg = Math.floor(t / 60000);
-  return String(deg).padStart(degLen, '0') + String(t % 60000).padStart(5, '0');
-};
-
-export function fromDecimal(lat: number, lon: number): Coord {
-  return {
-    ns: lat < 0 ? 'S' : 'N',
-    ew: lon < 0 ? 'W' : 'E',
-    slots: [...(axisDigits(Math.abs(lat), 2) + axisDigits(Math.abs(lon), 3))],
-    vars: {},
-  };
-}
-
-const num = (d: number[]): number => d.reduce((n, x) => n * 10 + x, 0);
-
-/** null, wenn es die Koordinate nicht gibt (Minuten ab 60, über 90 oder 180 Grad). */
-function toLatLon(c: Coord, digits: number[]): { lat: number; lon: number } | null {
-  const min1 = num(digits.slice(2, 7)) / 1000;
-  const min2 = num(digits.slice(10, 15)) / 1000;
-  const lat = num(digits.slice(0, 2)) + min1 / 60;
-  const lon = num(digits.slice(7, 10)) + min2 / 60;
-  if (min1 >= 60 || min2 >= 60 || lat > 90 || lon > 180) return null;
-  return { lat: c.ns === 'S' ? -lat : lat, lon: c.ew === 'W' ? -lon : lon };
+/** Koordinate ohne Variablen. null, wenn das System an diesem Ort nicht gilt. */
+export function fromLatLon(sys: SystemId, p: LatLon): Coord | null {
+  const r = SYSTEMS[sys].fromLatLon(p);
+  return r && { sys, ns: p.lat < 0 ? 'S' : 'N', ew: p.lon < 0 ? 'W' : 'E', zone: r.zone, slots: [...r.digits], vars: {} };
 }
 
 /** Alle Punkte, die mit den gewählten Werten möglich sind, jeder nur einmal. */
@@ -129,80 +95,109 @@ export function points(c: Coord): Point[] {
   for (const v of combos) {
     const digits = fns.map((f) => (f ? f.run(v) : NaN));
     // Eine Rechnung muss genau eine Ziffer ergeben, sonst passt diese Variante nicht.
-    if (!digits.every((d, i) => Number.isInteger(d) && d >= 0 && d <= maxDigit(i))) continue;
+    if (!digits.every((d, i) => Number.isInteger(d) && d >= 0 && d <= maxDigit(c, i))) continue;
     const key = digits.join('');
     const known = found.get(key);
     if (known) { known.from.push(v); continue; }
-    const at = toLatLon(c, digits);
+    const at = SYSTEMS[c.sys].toLatLon(c, digits);
     if (at) found.set(key, { ...at, digits, from: [v] });
   }
   return [...found.values()];
 }
 
-export function format(c: Coord, digits: (number | string)[]): { north: string; east: string } {
-  const s = digits.join('\u0000').split('\u0000');
-  const j = (a: number, b: number) => s.slice(a, b).join('');
-  return {
-    north: `${c.ns} ${j(0, 2)}° ${j(2, 4)}.${j(4, 7)}`,
-    east: `${c.ew} ${j(7, 10)}° ${j(10, 12)}.${j(12, 15)}`,
-  };
+/** Zerlegt eine Zeile in feste Zeichen und Stellen (als Nummer). */
+export function layout(c: Coord, row: 0 | 1, lat: number): (string | number)[] {
+  const { rows, places } = SYSTEMS[c.sys];
+  let i = row === 0 ? 0 : places[0].length;
+  return [...rows[row]].map((ch) =>
+    ch === '#' ? i++ : ch === 'n' ? c.ns : ch === 'e' ? c.ew : ch === 'z' ? `${c.zone}${bandOf(lat)}` : ch);
+}
+
+/** Beide Zeilen als Text. Innerhalb einer Zeile bricht nichts um. */
+export function format(c: Coord, digits: (number | string)[], lat: number): [string, string] {
+  const line = (row: 0 | 1) => layout(c, row, lat).map((x) => (typeof x === 'number' ? digits[x] : x)).join('').replace(/ /g, '\u00a0');
+  return [line(0), line(1)];
+}
+
+/** GMM für mehrere mögliche Punkte: Ziffern, die sich unterscheiden, werden zu ?. */
+export function commonGmm(list: LatLon[]): string {
+  const texts = list.map((p) => { const c = fromLatLon('gmm', p)!; return format(c, c.slots, p.lat).join(' '); });
+  return [...(texts[0] ?? '')].map((ch, i) => (texts.every((t) => t[i] === ch) ? ch : '?')).join('');
 }
 
 // ---------- Text einlesen ----------
 
-const DEG = '[°º]?';
-const MINUTE = `['’′´]?`;
-// In den Minuten darf statt einer Ziffer eine Variable, ? oder (Rechnung) stehen: 12.3A(B+1)
+// Statt einer Ziffer darf eine Variable, ? oder (Rechnung) stehen: 12.3A(B+1)
 const V = '(?:[0-9A-Za-z?*_]|\\((?:[^()]|\\([^()]*\\))*\\))';
-const GMM = (h: string, n: number) => `([${h}])\\s*(\\d{1,${n}})\\s*${DEG}\\s*(${V}{1,2})\\s*[.,]\\s*(${V}{1,3})\\s*${MINUTE}`;
-const RE_GMM = new RegExp(`^\\s*${GMM('NS', 2)}[\\s,;/|]*${GMM('EOW', 3)}\\s*$`, 'i');
-const GMS = (h: string, n: number) => `([${h}])?\\s*(\\d{1,${n}})\\s*[°º]\\s*(\\d{1,2})\\s*['’′´]\\s*(\\d{1,2}(?:[.,]\\d+)?)\\s*(?:["”″“]|''|’’)?\\s*([${h}])?`;
-const RE_GMS = new RegExp(`^\\s*${GMS('NS', 2)}[\\s,;/|]*${GMS('EOW', 3)}\\s*$`, 'i');
+const GAP = '[\\s,;/|]*';
+const DEG = '(?:\\s*[°º]\\s*|\\s+)';
+const MIN = `\\s*['’′´]`;
+const re = (s: string) => new RegExp(`^\\s*${s}\\s*$`, 'i');
+const RE_GMM = re(`([NS])\\s*(\\d{1,2})${DEG}(${V}{1,2})\\s*[.,]\\s*(${V}{1,3})(?:${MIN})?${GAP}([EOW])\\s*(\\d{1,3})${DEG}(${V}{1,2})\\s*[.,]\\s*(${V}{1,3})(?:${MIN})?`);
+const SEC = `(${V}{1,2})(?:[.,](${V}{1,2}))?\\s*(?:["”″“]|''|’’)?`;
+const RE_DMS = re(`([NS])\\s*(\\d{1,2})${DEG}(${V}{1,2})${MIN}\\s*${SEC}${GAP}([EOW])\\s*(\\d{1,3})${DEG}(${V}{1,2})${MIN}\\s*${SEC}`);
+const RE_DECV = re(`([NS])\\s*(\\d{1,2})[.](${V}{1,5})\\s*°?${GAP}([EOW])\\s*(\\d{1,3})[.](${V}{1,5})\\s*°?`);
+const SEP = `[’'\\s.]?`;
+const RE_UTM = re(`(\\d{1,2})\\s*([C-HJ-NP-X])\\s+(?:E\\s*)?(${V}(?:${SEP}${V}){5})[\\s,;/|]+(?:N\\s*)?(${V}(?:${SEP}${V}){6})`);
+const RE_LV95 = re(`(?:E\\s*)?2((?:${SEP}${V}){6})[\\s,;/|]+(?:N\\s*)?1((?:${SEP}${V}){6})`);
+// Nur Zahlen: auch Sekunden mit mehr Stellen und Himmelsrichtung am Schluss
+const NUM = (h: string, n: number) => `([${h}])?\\s*(\\d{1,${n}})\\s*[°º]\\s*(\\d{1,2})${MIN}\\s*(\\d{1,2}(?:[.,]\\d+)?)\\s*(?:["”″“]|''|’’)?\\s*([${h}])?`;
+const RE_DMSN = re(`${NUM('NS', 2)}${GAP}${NUM('EOW', 3)}`);
 const RE_DEC = /^\s*([NS])?\s*([+-]?\d{1,2}[.]\d+)\s*[°º]?\s*([NS])?[\s,;/|]+([EOW])?\s*([+-]?\d{1,3}[.]\d+)\s*[°º]?\s*([EOW])?\s*$/i;
 
-function inRange(lat: number, lon: number): Coord | null {
-  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? fromDecimal(lat, lon) : null;
+const split = (t: string): string[] => t.match(new RegExp(V, 'g')) ?? [];
+const two = (t: string) => (split(t).length < 2 ? ['0', ...split(t)] : split(t));
+const frac = (t: string | undefined, n: number) => [...split(t ?? ''), ...'00000'].slice(0, n);
+
+function build(f: Partial<Frame> & { sys: SystemId }, raw: string[]): Coord | null {
+  const c: Coord = { ns: 'N', ew: 'E', zone: 0, ...f, vars: {}, slots: raw.map((t) => t.toUpperCase().replace(/^\((.*)\)$/, '$1')) };
+  // Jedes ? ist eine eigene Unbekannte, gleiche Buchstaben gehören zusammen.
+  c.slots.forEach((t, i) => { if (/^[?*_]$/.test(t)) c.slots[i] = freeLetter(c); });
+  const full = withVars(c);
+  return full && points(full).length > 0 ? full : null;
 }
 
-/** Liest GMM (auch mit Platzhaltern), Grad-Minuten-Sekunden oder Dezimalgrad. */
+/** Liest alle Systeme, auch mit Platzhaltern. Das Ergebnis ist im System, in dem der Text geschrieben ist. */
 export function parse(text: string): Coord | null {
-  const g = RE_GMM.exec(text);
-  if (g) {
-    const split = (t: string) => t.match(new RegExp(V, 'g')) ?? [];
-    const minute = (t: string) => (split(t).length < 2 ? ['0', ...split(t)] : split(t));
-    const frac = (t: string) => [...split(t), '0', '0'].slice(0, 3);
-    const slots = [
-      ...g[2].padStart(2, '0'), ...minute(g[3]), ...frac(g[4]),
-      ...g[6].padStart(3, '0'), ...minute(g[7]), ...frac(g[8]),
-    ].map((t) => t.toUpperCase().replace(/^\((.*)\)$/, '$1'));
-    const c: Coord = { ns: g[1].toUpperCase() === 'S' ? 'S' : 'N', ew: g[5].toUpperCase() === 'W' ? 'W' : 'E', slots, vars: {} };
-    // Jedes ? ist eine eigene Unbekannte, gleiche Buchstaben gehören zusammen.
-    slots.forEach((t, i) => { if (/^[?*_]$/.test(t)) slots[i] = freeLetter(c); });
-    const full = withVars(c);
-    return full && points(full).length > 0 ? full : null;
-  }
-  const s = RE_GMS.exec(text);
-  if (s) {
+  const ns = (x: string) => (/s/i.test(x) ? 'S' as const : 'N' as const);
+  const ew = (x: string) => (/w/i.test(x) ? 'W' as const : 'E' as const);
+  let m = RE_GMM.exec(text);
+  if (m) return build({ sys: 'gmm', ns: ns(m[1]), ew: ew(m[5]) },
+    [...m[2].padStart(2, '0'), ...two(m[3]), ...frac(m[4], 3), ...m[6].padStart(3, '0'), ...two(m[7]), ...frac(m[8], 3)]);
+  const sane = (lat: number, lon: number) => Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+  const sign = (neg: boolean, v: number) => (neg ? -v : v);
+  m = RE_DMSN.exec(text);
+  if (m) {
     const f = (x: string) => Number(x.replace(',', '.'));
-    if (f(s[3]) >= 60 || f(s[4]) >= 60 || f(s[8]) >= 60 || f(s[9]) >= 60) return null;
-    const lat = f(s[2]) + f(s[3]) / 60 + f(s[4]) / 3600;
-    const lon = f(s[7]) + f(s[8]) / 60 + f(s[9]) / 3600;
-    const south = /s/i.test((s[1] ?? '') + (s[5] ?? ''));
-    const west = /w/i.test((s[6] ?? '') + (s[10] ?? ''));
-    return inRange(south ? -lat : lat, west ? -lon : lon);
+    if (f(m[3]) >= 60 || f(m[4]) >= 60 || f(m[8]) >= 60 || f(m[9]) >= 60) return null;
+    const lat = sign(/s/i.test((m[1] ?? '') + (m[5] ?? '')), f(m[2]) + f(m[3]) / 60 + f(m[4]) / 3600);
+    const lon = sign(/w/i.test((m[6] ?? '') + (m[10] ?? '')), f(m[7]) + f(m[8]) / 60 + f(m[9]) / 3600);
+    return sane(lat, lon) ? fromLatLon('dms', { lat, lon }) : null;
   }
-  const d = RE_DEC.exec(text);
-  if (d) {
-    const south = /s/i.test((d[1] ?? '') + (d[3] ?? ''));
-    const west = /w/i.test((d[4] ?? '') + (d[6] ?? ''));
-    return inRange(Number(d[2]) * (south ? -1 : 1), Number(d[5]) * (west ? -1 : 1));
+  m = RE_DMS.exec(text);
+  if (m) return build({ sys: 'dms', ns: ns(m[1]), ew: ew(m[6]) },
+    [...m[2].padStart(2, '0'), ...two(m[3]), ...two(m[4]), ...frac(m[5], 2), ...m[7].padStart(3, '0'), ...two(m[8]), ...two(m[9]), ...frac(m[10], 2)]);
+  m = RE_DEC.exec(text);
+  if (m) {
+    const lat = Number(m[2]) * (/s/i.test((m[1] ?? '') + (m[3] ?? '')) ? -1 : 1);
+    const lon = Number(m[5]) * (/w/i.test((m[4] ?? '') + (m[6] ?? '')) ? -1 : 1);
+    return sane(lat, lon) ? fromLatLon('dec', { lat, lon }) : null;
+  }
+  m = RE_DECV.exec(text);
+  if (m) return build({ sys: 'dec', ns: ns(m[1]), ew: ew(m[4]) },
+    [...m[2].padStart(2, '0'), ...frac(m[3], 5), ...m[5].padStart(3, '0'), ...frac(m[6], 5)]);
+  m = RE_LV95.exec(text);
+  if (m) return build({ sys: 'lv95' }, [...split(m[1]), ...split(m[2])]);
+  m = RE_UTM.exec(text);
+  if (m && Number(m[1]) >= 1 && Number(m[1]) <= 60) {
+    return build({ sys: 'utm', zone: Number(m[1]), ns: m[2].toUpperCase() < 'N' ? 'S' : 'N' }, [...split(m[3]), ...split(m[4])]);
   }
   return null;
 }
 
 // ---------- Distanz ----------
 
-export function distance(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+export function distance(a: LatLon, b: LatLon): number {
   const r = Math.PI / 180;
   const h =
     Math.sin(((b.lat - a.lat) * r) / 2) ** 2 +

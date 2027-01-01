@@ -26,6 +26,11 @@ button:disabled { background: #eceae2; border-color: var(--line); color: var(--q
 .row button.calc { font-size: .68em; }
 .row button[aria-pressed=true] { border-color: var(--ink); background: #fff; color: var(--ink); }
 
+/* Mehr Stellen pro Zeile als GMM */
+.sign.dms .row { gap: 1px; font-size: clamp(19px, 6.1vw, 32px); }
+.row .axis { margin-right: 6px; }
+.sign.utm .hemi { flex-grow: 1.8; }
+
 .more { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .more select { flex: none; font: inherit; font-size: 16px; font-weight: 600; color: var(--ink); background: #fff8cf; border: 1.5px solid var(--ink); border-radius: 8px; min-height: 44px; padding: 0 8px; }
 #extra { font-size: 15px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
@@ -63,17 +68,16 @@ input, textarea { font: inherit; width: 100%; min-height: 48px; padding: 10px 12
 #bardetail b { display: block; font-size: 17px; }
 #bardetail span { font-size: 14px; color: var(--quiet); }
 .levels { display: flex; flex-wrap: wrap; gap: 2px 14px; }
-.level i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.level canvas { width: 18px; height: 18px; margin-right: 5px; vertical-align: -4px; }
 #bardetail .why { clear: both; padding-top: 4px; }
 #bardetail .why span { color: var(--ink); }
-.level.searched i { background: #fff !important; border: 2px solid #333; }
 .marks { clear: both; display: grid; grid-template-columns: 1fr 1.3fr 1.3fr; gap: 8px; padding-top: 10px; }
 .marks button { padding: 0 6px; }
 .marks button[aria-pressed=true] { background: var(--ink); color: var(--gelb); border-color: var(--ink); }
 .aside { float: right; margin: 0 0 4px 8px; padding: 0 10px; font-size: 14px; min-height: 44px; }
 .aside ~ .levels { clear: both; }
-.rank { background: #12853a; color: #fff; border: 2px solid #fff; border-radius: 50%; font-weight: 700; font-size: 14px; line-height: 22px; text-align: center; }
-.rank.ok { background: #ffb000; color: #111; }
+.rank { box-shadow: 0 0 0 1.5px var(--ink); background: #178f43; color: #fff; border: 2px solid #fff; border-radius: 50%; font-weight: 700; font-size: 14px; line-height: 22px; text-align: center; }
+.rank.ok { background: #ffc21a; color: #111; }
 .rank.chosen { outline: 3px solid var(--ink); }
 #barstrip:not(:empty) { margin-top: 10px; }
 #chips { display: flex; gap: 8px; margin-top: 10px; overflow-x: auto; }

@@ -9,10 +9,10 @@
 </head>
 <body>
 <main id="input">
-  <section class="sign" aria-label="Koordinate in GMM">
-    <div class="row" id="north"></div>
-    <div class="row" id="east"></div>
-    <div class="more"><select id="format" aria-label="Weiteres Format"></select><span id="extra"></span></div>
+  <section class="sign" id="sign" aria-label="Koordinate">
+    <div class="row" id="row1"></div>
+    <div class="row" id="row2"></div>
+    <div class="more"><select id="format" aria-label="Koordinatensystem"></select><span id="extra"></span></div>
   </section>
   <div class="pad">
     <div class="three">
@@ -45,7 +45,7 @@
   <form method="dialog">
     <label for="pastetext">Koordinate einfügen oder eintippen</label>
     <textarea id="pastetext" rows="3" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="N 47° 12.3A5 E 008° 32.1B3"></textarea>
-    <p class="hint">Für fehlende Stellen einen Buchstaben oder ? setzen. Rechnungen in Klammern: 12.3(A+2)5</p>
+    <p class="hint">Für fehlende Stellen einen Buchstaben oder ? setzen. Rechnungen in Klammern: 12.3(A+2)5. Geht auch in Dezimalgrad, Sekunden, UTM und LV95.</p>
     <p id="pasteerror" role="alert"></p>
     <div class="two"><button value="cancel" formnovalidate>Abbrechen</button><button id="pasteok" class="primary" type="button">Übernehmen</button></div>
   </form>

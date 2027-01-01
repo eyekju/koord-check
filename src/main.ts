@@ -2,15 +2,16 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './style.css';
 import {
-  choices, distance, format, formatDistance, freeLetter, fromDecimal, LAT, maxDigit, MAX_VARS,
+  choices, commonGmm, distance, format, formatDistance, freeLetter, fromLatLon, layout, maxDigit, MAX_VARS,
   parse, points, setSlot, slotName, solve, usedVars, type Coord, type Point,
 } from './coords';
 import { compile } from './formula';
-import { FORMATS, show, type FormatId } from './formats';
 import { LAYERS, tileLayer } from './layers';
 import { boxOf, groups, load as loadFeatures } from './overpass';
 import { addDistance, rankBest, rate, TIGHT, type Level, type Rating } from './rate';
+import { COLOR, icon, shape } from './shape';
 import { strip } from './strip';
+import { SYSTEM_IDS, SYSTEMS, type LatLon, type SystemId } from './systems';
 import { steepness } from './terrain';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -31,13 +32,14 @@ const button = (text: string, onClick: () => void, cls = '') => {
 
 interface Fix { lat: number; lon: number; accuracy: number }
 const KEY = 'koord-check-1';
-const START = fromDecimal(46.95, 7.4333333);
-let coord: Coord = START;
-let slot = 4;
+const START = { lat: 46.95, lon: 7.4333333 };
+let coord: Coord = fromLatLon('gmm', START)!;
+let slot = SYSTEMS.gmm.first;
 let layer = 0;
-let extra: FormatId = '';
 let fix: Fix | null = null;
-/** Von Hand gesetzt: passt, abgesucht oder ausgeblendet. Schlüssel ist die ganze Koordinate. */
+/** Ein Punkt heisst in jedem System gleich: nach seinem Ort. */
+const keyOf = (p: LatLon) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+/** Von Hand gesetzt: passt, abgesucht oder ausgeblendet. */
 type Mark = 'fits' | 'searched' | 'hidden';
 let marks: Record<string, Mark> = {};
 /** Variable, für die gerade die Lösung gewählt wird. */
@@ -48,15 +50,21 @@ function load(): void {
     const s = JSON.parse(localStorage.getItem(KEY) ?? 'null');
     if (!s) return;
     // Über setSlot prüfen, damit ein kaputter Speicher die App nicht lahmlegt.
-    const c = s.coord as Coord;
-    if (c.slots.length === 15 && setSlot(c, 0, c.slots[0])) coord = setSlot(c, 0, c.slots[0])!;
+    // Frühere Fassungen kannten nur GMM.
+    const c: Coord = { ...s.coord, sys: s.coord.sys ?? 'gmm', zone: s.coord.zone ?? 0 };
+    if (SYSTEMS[c.sys]?.places.flat().length === c.slots.length) coord = setSlot(c, 0, c.slots[0]) ?? coord;
+    slot = SYSTEMS[coord.sys].first;
     if (LAYERS[s.layer]) layer = s.layer;
-    if (FORMATS.some(([id]) => id === s.extra)) extra = s.extra;
-    for (const [k, v] of Object.entries(s.marks ?? {})) if (v === 'fits' || v === 'searched' || v === 'hidden') marks[k] = v;
+    for (const [k, v] of Object.entries(s.marks ?? {})) {
+      if (v !== 'fits' && v !== 'searched' && v !== 'hidden') continue;
+      const old = /^([NS])([EW])(\d{15})$/.exec(k); // frühere Schlüssel: GMM-Ziffern
+      const p = old && points({ sys: 'gmm', zone: 0, ns: old[1] as 'N', ew: old[2] as 'E', slots: [...old[3]], vars: {} })[0];
+      marks[p ? keyOf(p) : k] = v;
+    }
   } catch { /* ohne Speicher starten */ }
 }
 function save(): void {
-  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks, extra })); } catch { /* privat surfen */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ coord, layer, marks })); } catch { /* privat surfen */ }
 }
 
 let toastTimer = 0;
@@ -144,20 +152,64 @@ function renderSign(): void {
     b.setAttribute('aria-pressed', String(i === slot));
     return b;
   };
-  const cells = (a: number, n: number) => Array.from({ length: n }, (_, k) => cell(a + k));
   const hemi = (text: string, flipped: Partial<Coord>) => {
     const b = button(text, () => { update({ ...coord, ...flipped }); renderInput(); }, 'hemi');
     b.setAttribute('aria-label', `Himmelsrichtung ${text}, antippen zum Wechseln`);
     return b;
   };
-  $('north').replaceChildren(
-    hemi(coord.ns, { ns: coord.ns === 'N' ? 'S' : 'N' }),
-    ...cells(0, 2), make('span', '°'), ...cells(2, 2), make('span', '.'), ...cells(4, 3));
-  $('east').replaceChildren(
-    hemi(coord.ew, { ew: coord.ew === 'E' ? 'W' : 'E' }),
-    ...cells(LAT, 3), make('span', '°'), ...cells(10, 2), make('span', '.'), ...cells(12, 3));
-  const p = usedVars(coord.slots).length === 0 ? points(coord)[0] : undefined;
-  $('extra').textContent = !extra ? '' : p ? show(extra, p.lat, p.lon) : 'Auf der Karte beim gewählten Punkt';
+  const list = points(coord);
+  const lat = list[0]?.lat ?? (coord.ns === 'S' ? -1 : 47);
+  const { rows } = SYSTEMS[coord.sys];
+  for (const row of [0, 1] as const) {
+    const parts = layout(coord, row, lat).map((x, i) => {
+      if (typeof x === 'number') return cell(x);
+      const kind = rows[row][i];
+      if (kind === 'n') return hemi(x, { ns: x === 'N' ? 'S' : 'N' });
+      if (kind === 'e') return hemi(x, { ew: x === 'E' ? 'W' : 'E' });
+      if (kind === 'z') {
+        const b = button(x, () => openPaste(asText(lat)), 'hemi');
+        b.setAttribute('aria-label', `UTM-Zone ${x}, antippen zum Ändern`);
+        return b;
+      }
+      return make('span', x, /[EN]/.test(x) ? 'axis' : '');
+    });
+    // Leerzeichen zwischen den Stellen macht der Abstand, nicht der Text.
+    $(row === 0 ? 'row1' : 'row2').replaceChildren(...parts.filter((e) => e.textContent !== ' '));
+  }
+  $('sign').className = `sign ${coord.sys}`;
+  $<HTMLSelectElement>('format').value = coord.sys;
+  $('extra').textContent = coord.sys === 'gmm' || !list.length ? '' : `GMM ${commonGmm(list)}`;
+}
+
+/** Die ganze Eingabe als Text, den «Einfügen» wieder lesen kann. */
+const asText = (lat: number) => format(coord, coord.slots.map((t) => (t.length > 1 ? `(${t})` : t)), lat).join('\n');
+
+/** Was vor dem Wechsel stand, solange danach nichts geändert wurde. So gehen Variablen beim Hin und Zurück nicht verloren. */
+let kept: Partial<Record<SystemId, Coord>> = {};
+let switched: Coord | null = null;
+
+function setSystem(sys: SystemId): void {
+  if (coord !== switched) kept = {};
+  const list = points(coord);
+  const next = kept[sys] ?? (list.length ? fromLatLon(sys, list[Math.floor(list.length / 2)]) : null);
+  if (!next) {
+    toast(list.length === 0 ? 'Zuerst die Koordinate korrigieren, so gibt es keinen gültigen Punkt'
+      : `${SYSTEMS[sys].name} gilt an diesem Ort nicht`);
+    renderSign();
+    return;
+  }
+  const before = coord;
+  const lost = usedVars(before.slots).length > 0 && !kept[sys];
+  kept[before.sys] = before;
+  switched = next;
+  slot = SYSTEMS[sys].first;
+  if (lost) {
+    replace(next, `Variablen gelten nur in ${SYSTEMS[before.sys].name}. Hier steht jetzt ein Punkt aus der Mitte, setze die offenen Stellen neu.`);
+    return;
+  }
+  update(next);
+  solving = '';
+  renderInput();
 }
 
 function change(i: number, text: string): boolean {
@@ -173,7 +225,7 @@ function change(i: number, text: string): boolean {
 function renderEditor(): void {
   const now = coord.slots[slot];
   const keys = make('div', '', 'keys');
-  for (let d = 0; d <= maxDigit(slot); d++) {
+  for (let d = 0; d <= maxDigit(coord, slot); d++) {
     const b = button(String(d), () => {
       if (!change(slot, String(d))) return;
       if (slot < coord.slots.length - 1) slot++; // zügig durchtippen
@@ -283,16 +335,25 @@ async function withLocation(b: HTMLButtonElement, done: (f: Fix) => void): Promi
   b.disabled = false;
 }
 
-$('reset').addEventListener('click', () => { slot = 4; replace(START, 'Eingabe zurückgesetzt', {}); });
+$('reset').addEventListener('click', () => { slot = SYSTEMS[coord.sys].first; replace(fromLatLon(coord.sys, START)!, 'Eingabe zurückgesetzt', {}); });
+
+/** Im gewählten System, ausserhalb seines Gebiets in GMM. */
+const inSystem = (p: LatLon): Coord => fromLatLon(coord.sys, p) ?? fromLatLon('gmm', p)!;
 
 $('locate').addEventListener('click', () => withLocation($('locate'), (f) =>
-  replace(fromDecimal(f.lat, f.lon), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`)));
+  replace(inSystem(f), `Standort übernommen, auf ${Math.round(f.accuracy)} m genau`)));
 
 // ---------- Einfügen ----------
 
 const box = $<HTMLDialogElement>('pastebox');
 const area = $<HTMLTextAreaElement>('pastetext');
-$('paste').addEventListener('click', () => { $('pasteerror').textContent = ''; area.value = ''; box.showModal(); area.focus(); });
+function openPaste(text: string): void {
+  $('pasteerror').textContent = '';
+  area.value = text;
+  box.showModal();
+  area.focus();
+}
+$('paste').addEventListener('click', () => openPaste(''));
 $('pasteok').addEventListener('click', () => {
   const c = parse(area.value);
   if (!c) {
@@ -300,7 +361,11 @@ $('pasteok').addEventListener('click', () => {
     return;
   }
   box.close();
-  replace(c, 'Koordinate übernommen');
+  // Mit Variablen zählt das System, in dem sie geschrieben sind.
+  const open = usedVars(c.slots).length > 0;
+  const next = open || c.sys === coord.sys ? c : inSystem(points(c)[0]);
+  if (next.sys !== coord.sys) slot = SYSTEMS[next.sys].first;
+  replace(next, next.sys === coord.sys ? 'Koordinate übernommen' : `Koordinate übernommen, Eingabe jetzt in ${SYSTEMS[next.sys].name}`);
 });
 
 // ---------- Karte ----------
@@ -321,8 +386,7 @@ let ratings = new Map<string, Omit<Rating, 'rank'>>();
 let rateState: 'busy' | 'done' | 'failed' | 'far' = 'busy';
 let running: AbortController | null = null;
 let rateTimer = 0;
-const keyOf = (p: Point) => p.digits.join('');
-const markOf = (p: Point): Mark | undefined => marks[coord.ns + coord.ew + keyOf(p)];
+const markOf = (p: Point): Mark | undefined => marks[keyOf(p)];
 /** Rechnung plus eigene Korrektur. */
 function ratingOf(p: Point): Omit<Rating, 'rank'> | null {
   const r = ratings.get(keyOf(p)) ?? null;
@@ -333,7 +397,7 @@ const levelOf = (p: Point): Level => ratingOf(p)?.level ?? 'none';
 const ranks = (): number[] => rankBest(found.map((p) => (markOf(p) === 'hidden' || markOf(p) === 'searched' ? null : ratingOf(p))), spread(found)).map((r) => r.rank);
 
 function setMark(p: Point, m: Mark): void {
-  const k = coord.ns + coord.ew + keyOf(p);
+  const k = keyOf(p);
   const next = { ...marks };
   if (next[k] === m) delete next[k]; else next[k] = m;
   update(coord, '', next);
@@ -402,21 +466,29 @@ function setLayer(i: number): void {
   });
 }
 
-const COLOR: Record<Level, string> = { good: '#12853a', ok: '#ffb000', bad: '#d3262f', none: '#333' };
+/** So gross wie möglich, ohne dass sich Nachbarn ganz verdecken. */
+function dotSize(): number {
+  if (!map || map.getZoom() === undefined || found.length < 2) return 8;
+  const at = found.map((p) => map!.latLngToLayerPoint([p.lat, p.lon]));
+  const gaps = at.map((a) => Math.min(...at.map((b) => (a === b ? Infinity : Math.hypot(a.x - b.x, a.y - b.y)))));
+  const middle = gaps.sort((x, y) => x - y)[gaps.length >> 1];
+  return Math.max(3.5, Math.min(8, middle * 0.34));
+}
 
 function drawDots(): void {
   dots.clearLayers();
-  const size = found.length > 200 ? 5 : 7;
+  const size = dotSize();
   // Gute Treffer zuletzt zeichnen, damit sie bei engen Punkten oben liegen.
   const order: Level[] = ['none', 'bad', 'ok', 'good'];
   for (const p of [...found].sort((x, y) => order.indexOf(levelOf(x)) - order.indexOf(levelOf(y)))) {
     const mark = markOf(p);
     if (p === chosen || mark === 'hidden') continue;
     if (mark === 'searched') {
-      L.circleMarker([p.lat, p.lon], { radius: size, color: '#333', weight: 2, fillColor: '#fff', fillOpacity: 0.9, interactive: false }).addTo(dots);
+      shape([p.lat, p.lon], size * 0.8, 'none', '#fff').addTo(dots);
       continue;
     }
-    L.circleMarker([p.lat, p.lon], { radius: size, color: '#fff', weight: 2, fillColor: COLOR[levelOf(p)], fillOpacity: 1, interactive: false }).addTo(dots);
+    const level = levelOf(p);
+    shape([p.lat, p.lon], size * (level === 'good' ? 1.15 : 1), level).addTo(dots);
   }
   if (chosen) {
     L.circleMarker([chosen.lat, chosen.lon], { radius: 15, color: '#fff', weight: 3, fillColor: '#111', fillOpacity: 1, interactive: false }).addTo(dots);
@@ -426,8 +498,8 @@ function drawDots(): void {
   for (const [i, p] of found.entries()) {
     const rank = order3[i];
     if (!rank) continue;
-    const icon = L.divIcon({ className: `rank ${levelOf(p)}${p === chosen ? ' chosen' : ''}`, html: String(rank), iconSize: [26, 26] });
-    L.marker([p.lat, p.lon], { icon, interactive: false, keyboard: false }).addTo(dots);
+    const number = L.divIcon({ className: `rank ${levelOf(p)}${p === chosen ? ' chosen' : ''}`, html: String(rank), iconSize: [26, 26] });
+    L.marker([p.lat, p.lon], { icon: number, interactive: false, keyboard: false }).addTo(dots);
   }
 }
 
@@ -440,11 +512,9 @@ function drawHere(): void {
 
 const WORD: Record<Level, string> = { good: 'passt gut', ok: 'möglich', bad: 'unwahrscheinlich', none: 'nicht bewertet' };
 
-function legend(level: Level, text: string): HTMLElement {
+function legend(level: Level, text: string, fill = COLOR[level]): HTMLElement {
   const e = make('span', '', 'level');
-  const dot = make('i');
-  dot.style.background = COLOR[level];
-  e.append(dot, text);
+  e.append(icon(level, fill), text);
   return e;
 }
 
@@ -473,9 +543,7 @@ function rateInfo(): HTMLElement[] {
   }
   const searched = found.filter((p) => markOf(p) === 'searched').length;
   if (searched) {
-    const e = legend('none', `${searched} abgesucht`);
-    e.classList.add('searched');
-    box.append(e);
+    box.append(legend('none', `${searched} abgesucht`, '#fff'));
   }
   const tight = found.length > 3 && spread(found) < TIGHT;
   return tight ? [box, make('span', 'Alles so nah beisammen, dass du vor Ort suchen musst')] : [box];
@@ -494,7 +562,7 @@ function keepVisible(): void {
 
 function showHidden(): void {
   const next = { ...marks };
-  for (const p of found) if (markOf(p) === 'hidden') delete next[coord.ns + coord.ew + keyOf(p)];
+  for (const p of found) if (markOf(p) === 'hidden') delete next[keyOf(p)];
   update(coord, '', next);
   drawDots();
   renderDetail();
@@ -508,13 +576,12 @@ function fillDetail(): void {
     if (hidden) d.prepend(button(`Ausgeblendete (${hidden})`, showHidden, 'aside'));
     return;
   }
-  const f = format(coord, chosen.digits);
   const r = ratingOf(chosen);
   const mark = markOf(chosen);
   const info = [Object.entries(chosen.from[0]).map(([k, v]) => `${k}=${v}`).join(', ')];
   if (chosen.from.length > 1) info[0] += ` (und ${chosen.from.length - 1} weitere Varianten)`;
   if (fix) info.push(`${formatDistance(distance(fix, chosen))} von dir`);
-  d.replaceChildren(make('b', `${f.north} ${f.east}`), ...(extra ? [make('span', show(extra, chosen.lat, chosen.lon), 'extra')] : []), make('span', info.filter(Boolean).join(' · ')));
+  d.replaceChildren(make('b', format(coord, chosen.digits, chosen.lat).join(' ')), ...(coord.sys === 'gmm' ? [] : [make('span', `GMM ${commonGmm([chosen])}`, 'extra')]), make('span', info.filter(Boolean).join(' · ')));
   if (mark === 'searched') d.append(make('div', 'Abgesucht, nichts gefunden', 'why'));
   else if (mark !== 'fits' && rateState === 'busy') d.append(make('span', 'Wege und Gelände laden …', 'why'));
   else if (mark !== 'fits' && rateState === 'failed') d.append(retry());
@@ -563,9 +630,9 @@ function renderBar(): void {
 
 /** Punkte neu rechnen, der gewählte bleibt gewählt, solange es ihn noch gibt. */
 function refresh(): void {
-  const key = chosen?.digits.join('');
+  const key = chosen && keyOf(chosen);
   found = points(coord);
-  chosen = found.find((p) => p.digits.join('') === key) ?? (found.length === 1 ? found[0] : null);
+  chosen = found.find((p) => keyOf(p) === key) ?? (found.length === 1 ? found[0] : null);
   startRating(600);
   drawDots();
   renderDetail();
@@ -583,6 +650,7 @@ function showMap(): void {
     here.addTo(map);
     dots.addTo(map);
     // Die Punkte liegen oft eng: den nächsten zum Finger nehmen statt genau zu treffen.
+    map.on('zoomend', drawDots);
     map.on('click', (e) => {
       $('layerlist').hidden = true;
       $('layers').setAttribute('aria-expanded', 'false');
@@ -644,10 +712,9 @@ $('me').addEventListener('click', () => withLocation($('me'), (f) => {
 document.querySelectorAll('.undo').forEach((b) => b.addEventListener('click', undo));
 
 const pick = $<HTMLSelectElement>('format');
-pick.append(...FORMATS.map(([id, name]) => new Option(name, id)));
-pick.addEventListener('change', () => { extra = pick.value as FormatId; save(); renderSign(); });
+pick.append(...SYSTEM_IDS.map((id) => new Option(SYSTEMS[id].name, id)));
+pick.addEventListener('change', () => setSystem(pick.value as SystemId));
 
 load();
-pick.value = extra;
 paintUndo();
 renderInput();
