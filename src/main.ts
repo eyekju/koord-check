@@ -588,7 +588,6 @@ function paintCalc(): void {
     const { text, note, fill } = rangeText(n, varRange(coord, n, ring));
     const input = box.querySelector('input')!;
     input.placeholder = text || ANY_VALUE;
-    input.classList.toggle('ranged', text !== '');
     input.setAttribute('aria-label', `Möglicher Wert für ${n}${text ? `. ${text}` : ''}`);
     const fit = of[n] ?? new Map<number, Fit>();
     for (const b of box.querySelectorAll<HTMLElement>('[data-value]')) {
@@ -629,17 +628,18 @@ function paintCalc(): void {
   }
 }
 
-/** Was im leeren Feld und darunter steht. fill: Werte, die sich auf einen Tipp übernehmen lassen. */
+/** Was im leeren Feld (kurz) und darunter (als Satz) steht. fill: Werte, die sich auf einen Tipp übernehmen lassen. */
 function rangeText(n: string, r: ReturnType<typeof varRange>): { text: string; note: string; fill?: number[] } {
   if (r === null) return { text: '', note: '' };
   if (r === 'none') return { text: '', note: 'Im Umkreis ist kein Wert möglich.' };
-  const text = r.from === r.to ? `Wert muss ${r.from} sein` : `Wert muss eine Zahl von ${r.from} bis ${r.to} sein`;
+  const one = r.from === r.to;
+  const text = one ? `Muss ${r.from} sein` : `Zahl von ${r.from} bis ${r.to}`;
+  const must = one ? `Wert muss ${r.from} sein.` : `Wert muss eine Zahl von ${r.from} bis ${r.to} sein${r.values ? '' : ' (grobe Grenzen)'}.`;
   // Eigene Werte soll ein Tipp nicht überschreiben.
   const fill = r.values && r.values.length <= 500 && coord.vars[n].length === 0 ? r.values : undefined;
   const gaps = r.values && r.values.length < r.to - r.from + 1;
-  const note = gaps ? `Nicht jede Zahl dazwischen geht. Möglich: ${spans(r.values!)}.`
-    : r.values ? (fill ? `Möglich: ${spans(r.values)}.` : '') : r.from === r.to ? '' : 'Grobe Grenzen: Nicht jede Zahl dazwischen muss gehen.';
-  return { text, note, fill };
+  const more = gaps ? ` Nicht jede Zahl dazwischen geht. Möglich: ${spans(r.values!)}.` : '';
+  return { text, note: must + more, fill };
 }
 
 function renderVars(): void {

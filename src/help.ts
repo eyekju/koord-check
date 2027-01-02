@@ -58,7 +58,7 @@ const USE = `
 <p>Für einzelne unbekannte Ziffern. Tippe oben eine Stelle an, schalte «Variable» ein und speichere den Buchstaben. Gleicher Buchstabe heisst gleiche Ziffer. Soll wieder eine feste Ziffer dort stehen, schalte «Variable» zuerst aus.</p>
 <p>Jede neue Variable beginnt ohne Ziffern. Wähle darunter, welche möglich sind: antippen für einzelne, ziehen für von–bis, «Alle» für 0 bis 9. «Variablen ausblenden» klappt die Liste zu.</p>
 <h3>3. Rechnung</h3>
-<p>Für Formeln aus dem Listing. Markiere oben die erste und die letzte Stelle und gib die Rechnung ein, zum Beispiel <b>A*B+12</b>. Darunter trägst du für jede Variable die möglichen Werte ein, zum Beispiel <b>12</b> oder <b>10-20</b>.</p>
+<p>Für Formeln aus dem Listing. Markiere oben die erste und die letzte Stelle und gib die Rechnung ein, zum Beispiel <b>A*B+12</b>. Darunter trägst du für jede Variable die möglichen Werte ein, zum Beispiel <b>12</b> oder <b>10-20</b>. Auch eine Rechnung mit Zahlen geht, zum Beispiel <b>12*3+4</b>.</p>
 <ul>
   <li>Ist das Ergebnis zu kurz, kommen vorne Nullen dazu. Kommastellen werden gerundet.</li>
   <li>Werte mit negativem oder zu grossem Ergebnis fallen weg.</li>
@@ -93,7 +93,7 @@ const RING = `
   <li>Bei sehr vielen Kombinationen ist nur rot, was sicher nicht geht. Der Rest bleibt ohne Farbe.</li>
   <li>Grün heisst hier nur «im Umkreis», nicht «richtige Lösung».</li>
 </ul>
-<p>Bei «Rechnung» steht im leeren Feld, was noch möglich ist, zum Beispiel «Wert muss eine Zahl von 3 bis 12 sein». Geht nicht jede Zahl dazwischen, steht das darunter. «Übernehmen» trägt alle möglichen Werte ein.</p>`;
+<p>Bei «Rechnung» steht im leeren Feld und darunter, was noch möglich ist, zum Beispiel «Wert muss eine Zahl von 3 bis 12 sein». Geht nicht jede Zahl dazwischen, steht das dabei. «Grobe Grenzen» heisst: Ob jede Zahl dazwischen geht, ist nicht geprüft. «Übernehmen» trägt alle möglichen Werte ein.</p>`;
 
 const TABS = [['Ergebnisse lesen', RESULTS.replace('<!--ring-->', RING)], ['Bedienung', USE]];
 

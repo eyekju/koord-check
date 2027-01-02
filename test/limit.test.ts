@@ -3,7 +3,7 @@ import { distance, parse, points, setBlock, type Coord } from '../src/coords';
 import { blockRange, fits, inside, outside, varRange, type VarRange } from '../src/limit';
 import { compile } from '../src/formula';
 import { dropSave, findSave, putSave, saves } from '../src/saves';
-import { parseValues, spans, summary } from '../src/values';
+import { readValues, spans, summary } from '../src/values';
 import { SYSTEMS } from '../src/systems';
 
 const base = parse('N 47° 12.345 E 008° 32.123')!;
@@ -142,8 +142,11 @@ describe('Gespeicherte Stände', () => {
 
 describe('Werte eintragen', () => {
   it.each([['12', [12]], ['15, 12 12', [12, 15]], ['10-12', [10, 11, 12]], ['8 bis 9; 120', [8, 9, 120]]] as [string, number[]][])(
-    '%s', (t, v) => expect(parseValues(t)).toEqual(v));
-  it.each(['', 'A', '5-3', '1-9999', '1.5'])('lehnt ab: %s', (t) => expect(parseValues(t)).toBeNull());
+    '%s', (t, v) => expect(readValues(t)!.values).toEqual(v));
+  it.each([['12*3+4', [40]], ['12 * 3 + 4', [40]], ['20-5', [15]], ['30-10-5', [15]], ['10/4', [3]], ['√16; 3x4, 7', [4, 7, 12]], ['(2+3)x(4)', [20]], ['2^10, 10-12', [10, 11, 12, 1024]]] as [string, number[]][])(
+    'rechnet %s', (t, v) => expect(readValues(t)!.values).toEqual(v));
+  it('sagt, was gerechnet wurde', () => expect(readValues('12*3+4, 7, 10/4')!.worked).toEqual(['12*3+4 = 40', '10/4 = 2,5, gerundet 3']));
+  it.each(['', 'A', 'A*2', '3-5*2', '12 3+4', '1/0', '9999*9999', '3*', '1-9999', '1.5'])('lehnt ab: %s', (t) => expect(readValues(t)).toBeNull());
   it('nennt Bereiche', () => expect([spans([3, 4, 5, 9, 11, 12]), spans([1, 3, 5, 7], 2)]).toEqual(['3 bis 5, 9, 11, 12', '1, 3 und 2 weitere']));
   it('fasst zusammen', () => expect([summary([]), summary([3, 4, 5]), summary([3, 12])]).toEqual(['keine', '3 bis 5', '3, 12']));
 });
