@@ -63,64 +63,108 @@ export function blockRange(c: Coord, b: Block, circle: Circle): [number, number]
 /** Grösste Zahl, die sich als Wert eintragen lässt. */
 const TOP = 999999;
 
-/** Prüft, ob eine Variable zwischen lo und hi noch in den Umkreis führen kann. Im Zweifel ja. null, wenn sich nichts sagen lässt. */
-function tester(c: Coord, name: string, circle: Circle): ((lo: number, hi: number) => boolean) | null {
-  // Fehlen bei einer anderen Variable die Werte, kann sie jede natürliche Zahl sein.
-  const spans: Record<string, Span> = {};
-  for (const n of usedVars(c)) {
-    const v = c.vars[n] ?? [];
-    spans[n] = v.length ? [Math.min(...v), Math.max(...v)] : [0, isDigitVar(c, n) ? 9 : TOP];
+/** Alle Variablen, die über gemeinsame Rechnungen mit dieser zusammenhängen, samt den Rechnungen. */
+function linked(c: Coord, name: string): { names: string[]; blocks: Block[] } {
+  const names = new Set([name]);
+  const blocks = new Set<Block>();
+  for (let size = 0; size !== names.size;) {
+    size = names.size;
+    for (const b of c.blocks) {
+      const vars = compile(b.text)?.vars ?? [];
+      if (vars.some((v) => names.has(v))) { blocks.add(b); vars.forEach((v) => names.add(v)); }
+    }
   }
-  const tests: ((x: Span) => boolean)[] = [];
-  for (const b of c.blocks) {
-    const f = compile(b.text);
-    if (!f?.vars.includes(name)) continue;
+  return { names: [...names], blocks: [...blocks] };
+}
+
+/** So viele Schritte darf eine Suche und dürfen alle Suchen zusammen brauchen. */
+const STEPS = 3000;
+interface Budget { left: number }
+
+/** Prüft, ob eine Variable zwischen lo und hi noch in den Umkreis führen kann. Nein ist sicher, im Zweifel ja.
+ *  null, wenn sich der Umkreis nicht in Ergebnisse übersetzen lässt. */
+function tester(c: Coord, name: string, circle: Circle, budget: Budget): ((lo: number, hi: number) => boolean) | null {
+  const { names, blocks } = linked(c, name);
+  const tests: ((x: Record<string, Span>) => boolean)[] = [];
+  for (const b of blocks) {
     const range = blockRange(c, b, circle);
     if (!range) return null;
-    if (range === 'none') { tests.push(() => false); continue; }
+    const f = compile(b.text)!;
     tests.push((x) => {
-      const y = f.span({ ...spans, [name]: x });
+      if (range === 'none') return false;
+      const y = f.span(x);
       return y !== null && y[1] >= range[0] - 0.51 && y[0] <= range[1] + 0.51; // ab ,5 wird gerundet
     });
   }
-  return tests.length ? (lo, hi) => tests.every((t) => t([lo, hi])) : null;
+  if (tests.length === 0) return null;
+  // Eingetragene Werte zählen einzeln. Ohne Werte kann eine Variable jede natürliche Zahl sein.
+  const lists = names.map((n) => (n !== name && c.vars[n]?.length ? [...c.vars[n]].sort((a, b) => a - b) : null));
+  const whole = names.map((n, k): [number, number] => [0, lists[k] ? lists[k].length - 1 : isDigitVar(c, n) ? 9 : Infinity]);
+  const self = names.indexOf(name);
+  return (lo, hi) => {
+    // Immer eine Variable halbieren, bis jede nur noch einen Wert hat oder nichts mehr passt.
+    const stack = [whole.map((w, k): [number, number] => (k === self ? [lo, hi] : w))];
+    for (let steps = 0; stack.length; steps++) {
+      if (steps > STEPS || budget.left-- <= 0) return true;
+      const box = stack.pop()!;
+      const spans: Record<string, Span> = {};
+      box.forEach(([a, b], k) => { const l = lists[k]; spans[names[k]] = l ? [l[a], l[b]] : [a, b]; });
+      if (!tests.every((t) => t(spans))) continue;
+      // Verhältnis statt Differenz: Bei A*B trennt das zuerst die 0 ab, statt ein grosses A endlos zu teilen.
+      let wide = 0, most = 0;
+      box.forEach(([a, b], k) => {
+        const s = spans[names[k]]!;
+        const size = a === b ? 0 : s[0] === 0 ? 1e9 : s[1] === Infinity ? 1e6 : s[1] / s[0];
+        if (size > most) { most = size; wide = k; }
+      });
+      const [a, b] = box[wide];
+      if (a === b) return true;
+      const mid = b === Infinity ? 2 * a + 1 : Math.floor((a + b) / 2);
+      const part = (x: [number, number]) => box.map((w, k) => (k === wide ? x : w));
+      stack.push(part([mid + 1, b]), part([a, mid]));
+    }
+    return false;
+  };
 }
 
 export interface VarRange {
   from: number;
-  to: number;
+  /** null: nach oben offen */
+  to: number | null;
   /** Genau die möglichen Werte. null, solange nur die Grenzen bekannt sind. */
   values: number[] | null;
+  /** Variablen ohne Werte, die den Bereich noch enger machen können. */
+  missing: string[];
 }
 
 /** Werte einer Variable, die im Umkreis noch möglich sind. 'none', wenn es keine gibt, null, wenn es sich nicht eingrenzen lässt. */
 export function varRange(c: Coord, name: string, circle: Circle): VarRange | 'none' | null {
-  const test = tester(c, name, circle);
+  const test = tester(c, name, circle, { left: 60000 });
   if (!test) return null;
-  let steps = 0;
-  // Immer weiter halbieren: 'none' heisst sicher nichts, null heisst zu aufwendig.
-  const end = (lo: number, hi: number, up: boolean): number | 'none' | null => {
-    if (++steps > 20000) return null;
-    if (!test(lo, hi)) return 'none';
-    if (lo === hi) return lo;
-    const mid = (lo + hi) >> 1;
-    const near = up ? end(mid + 1, hi, up) : end(lo, mid, up);
-    return near !== 'none' ? near : up ? end(lo, mid, up) : end(mid + 1, hi, up);
+  if (!test(0, TOP)) return 'none';
+  // Halbieren: Die Hälfte am gesuchten Ende gilt, sobald darin etwas möglich ist.
+  const end = (up: boolean): number => {
+    let lo = 0, hi = TOP;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (up) { if (test(mid + 1, hi)) lo = mid + 1; else hi = mid; } else if (test(lo, mid)) hi = mid; else lo = mid + 1;
+    }
+    return lo;
   };
-  const from = end(0, TOP, false);
-  if (from === 'none' || from === null) return from;
-  steps = 0;
-  const to = end(0, TOP, true);
-  if (to === null || to === 'none') return null;
+  const from = end(false), to = end(true);
+  const missing = linked(c, name).names.filter((n) => n !== name && !c.vars[n]?.length);
   const wide = { ...c, vars: { ...c.vars, [name]: [] as number[] } };
   const others = combos({ ...wide, vars: { ...wide.vars, [name]: [0] } });
   if (others > 0 && (to - from + 1) * others <= 20000) {
     for (let x = from; x <= to; x++) wide.vars[name].push(x);
     const ok = new Set(points(wide).filter((p) => inside(circle, p)).flatMap((p) => p.from.map((v) => v[name])));
     const values = wide.vars[name].filter((x) => ok.has(x));
-    return values.length ? { from: values[0], to: values[values.length - 1], values } : 'none';
+    return values.length ? { from: values[0], to: values[values.length - 1], values, missing } : 'none';
   }
-  return to === TOP ? null : { from, to, values: null };
+  // Ganz oben fehlen manchmal nur einzelne Zahlen, z. B. zwischen zwei Quadraten. Das ist keine Grenze.
+  // «Mindestens 1» hilft erst, wenn sonst nichts mehr fehlt.
+  if (to > TOP * 0.99) return from === 0 || (from === 1 && missing.length) ? null : { from, to: null, values: null, missing };
+  return { from, to, values: null, missing };
 }
 
 /** yes: mit allen Werten der anderen Variablen im Umkreis, some: nur mit einem Teil davon, no: nie. */
@@ -143,8 +187,9 @@ export function fits(c: Coord, circle: Circle): { of: Record<string, Map<number,
       of[k] = new Map(c.vars[k].map((x) => { const h = hits[k].get(x) ?? 0; return [x, h === 0 ? 'no' : h === all ? 'yes' : 'some']; }));
     }
   } else {
+    const budget = { left: 60000 };
     for (const k of names) {
-      const test = tester(c, k, circle);
+      const test = tester(c, k, circle, budget);
       of[k] = new Map((c.vars[k] ?? []).filter((x) => test && !test(x, x)).map((x) => [x, 'no']));
     }
   }

@@ -633,12 +633,14 @@ function rangeText(n: string, r: ReturnType<typeof varRange>): { text: string; n
   if (r === null) return { text: '', note: '' };
   if (r === 'none') return { text: '', note: 'Im Umkreis ist kein Wert möglich.' };
   const one = r.from === r.to;
-  const text = one ? `Muss ${r.from} sein` : `Zahl von ${r.from} bis ${r.to}`;
-  const must = one ? `Wert muss ${r.from} sein.` : `Wert muss eine Zahl von ${r.from} bis ${r.to} sein${r.values ? '' : ' (grobe Grenzen)'}.`;
+  const text = one ? `Muss ${r.from} sein` : r.to === null ? `Zahl ab ${r.from}` : `Zahl von ${r.from} bis ${r.to}`;
+  const must = one ? `Wert muss ${r.from} sein.` : r.to === null ? `Wert muss mindestens ${r.from} sein.`
+    : `Wert muss eine Zahl von ${r.from} bis ${r.to} sein${r.values || r.missing.length ? '' : ' (grobe Grenzen)'}.`;
   // Eigene Werte soll ein Tipp nicht überschreiben.
   const fill = r.values && r.values.length <= 500 && coord.vars[n].length === 0 ? r.values : undefined;
-  const gaps = r.values && r.values.length < r.to - r.from + 1;
-  const more = gaps ? ` Nicht jede Zahl dazwischen geht. Möglich: ${spans(r.values!)}.` : '';
+  const gaps = r.values && r.to !== null && r.values.length < r.to - r.from + 1;
+  const more = gaps ? ` Nicht jede Zahl dazwischen geht. Möglich: ${spans(r.values!)}.`
+    : r.missing.length && !one ? ` Genauer, sobald ${r.missing.join(', ').replace(/, (?=[^,]*$)/, ' und ')} Werte ${r.missing.length > 1 ? 'haben' : 'hat'}.` : '';
   return { text, note: must + more, fill };
 }
 

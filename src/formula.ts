@@ -38,10 +38,10 @@ type Part = Pick<Formula, 'run' | 'span'>;
 const OPS: Record<string, (a: Part, b: Part) => Part> = {
   '+': (a, b) => ({ run: (v) => a.run(v) + b.run(v), span: (v) => corners(a.span(v), b.span(v), (x, y) => x + y) }),
   '-': (a, b) => ({ run: (v) => a.run(v) - b.run(v), span: (v) => corners(a.span(v), b.span(v), (x, y) => x - y) }),
-  '*': (a, b) => ({ run: (v) => a.run(v) * b.run(v), span: (v) => corners(a.span(v), b.span(v), (x, y) => x * y) }),
+  '*': (a, b) => ({ run: (v) => a.run(v) * b.run(v), span: (v) => corners(a.span(v), b.span(v), (x, y) => (x === 0 || y === 0 ? 0 : x * y)) }),
   '/': (a, b) => ({
     run: (v) => a.run(v) / b.run(v),
-    span: (v) => { const y = b.span(v); return y && y[0] <= 0 && y[1] >= 0 ? ALL : corners(a.span(v), y, (p, q) => p / q); },
+    span: (v) => { const y = b.span(v); return y && y[0] === 0 && y[1] === 0 ? null : y && y[0] <= 0 && y[1] >= 0 ? ALL : corners(a.span(v), y, (p, q) => p / q); },
   }),
   '^': (a, b) => ({ run: (v) => a.run(v) ** b.run(v), span: (v) => powSpan(a.span(v), b.span(v)) }),
 };
