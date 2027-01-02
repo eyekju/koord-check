@@ -28,8 +28,9 @@ describe('Umkreis', () => {
   });
   it('Variable: genau, wenn die anderen Werte haben, sonst nur was sicher ist', () => {
     const circle = { at, radius: 200 };
-    const none = varRange(c, 'A', circle); // B kann alles sein
-    expect(none).toBeNull();
+    const half = varRange(c, 'A', circle) as VarRange; // B fehlt: A*B wird mit grossem A immer zu gross
+    expect(half).toMatchObject({ from: 1, values: null, missing: ['B'] });
+    expect(half.to).toBeLessThanOrEqual(456);
     const a = varRange({ ...c, vars: { A: [], B: [10] } }, 'A', circle) as VarRange;
     const ok = Array.from({ length: 100 }, (_, v) => v).filter((v) => inside(circle, north(c, v * 10)));
     expect(a.values).toEqual(ok);
@@ -39,6 +40,43 @@ describe('Umkreis', () => {
     expect(plus.from).toBe(0);
     expect(plus.to).toBeGreaterThanOrEqual(452);
     expect(plus.to).toBeLessThanOrEqual(456);
+  });
+  it('Division: nach oben offen heisst mindestens, sonst beide Grenzen', () => {
+    const d = setBlock(base, 4, 6, 'A*B/C')!;
+    const vars = { A: [340], B: [2, 3, 4], C: [] };
+    const all = varRange({ ...d, vars }, 'C', { at, radius: 1500 }) as VarRange; // jedes Ergebnis von 000 bis 999
+    expect(all).toMatchObject({ from: 1, to: null });
+    const few = varRange({ ...d, vars }, 'C', { at, radius: 200 }) as VarRange; // 237 bis 453
+    expect(few.values).toEqual([2, 3, 4, 5]);
+    const b = varRange({ ...d, vars: { A: [340], B: [], C: [] } }, 'B', { at, radius: 200 });
+    expect(b).toBeNull();
+    const open = varRange({ ...d, vars: { A: [], B: [2, 3, 4], C: [] } }, 'A', { at, radius: 200 }); // C ist mindestens 1
+    expect(open).toMatchObject({ to: null, missing: ['C'] });
+    expect((open as VarRange).from).toBeGreaterThanOrEqual(58);
+  });
+  it('nutzt auch, was eine andere Rechnung über die übrigen Variablen sagt', () => {
+    const two = setBlock(setBlock(base, 4, 6, 'A+B')!, 12, 14, 'B')!; // Ost: B um 123, höchstens 282
+    const a = varRange(two, 'A', { at, radius: 200 }) as VarRange;
+    expect(a.from).toBeLessThanOrEqual(0);
+    const sub = varRange(setBlock(two, 4, 6, 'A-B')!, 'A', { at, radius: 200 }) as VarRange;
+    expect(sub.to).toBeLessThanOrEqual(456 + 285);
+  });
+  it('schliesst nie etwas aus, das im Umkreis liegt', () => {
+    const circle = { at, radius: 200 };
+    for (const t of ['A*B+C', 'A*B/C', '(A-B)*C', 'A^2-B*C', '(A+B)/(C-3)', '√(A*B)*C', 'A-B-C']) {
+      const f = setBlock(base, 4, 6, t)!;
+      const some = Array.from({ length: 41 }, (_, k) => k);
+      const hits = points({ ...f, vars: { A: some, B: some, C: [2, 5, 9] } }).filter((p) => inside(circle, p)).flatMap((p) => p.from);
+      for (const vars of [{ A: [], B: [], C: [] }, { A: [], B: some, C: [] }, { A: [], B: some, C: [2, 5, 9] }]) {
+        const x = varRange({ ...f, vars }, 'A', circle);
+        if (x === null || hits.length === 0) continue;
+        expect(x, t).not.toBe('none');
+        for (const h of hits) {
+          expect(h.A, t).toBeGreaterThanOrEqual((x as VarRange).from);
+          expect(h.A, t).toBeLessThanOrEqual((x as VarRange).to ?? Infinity);
+        }
+      }
+    }
   });
   it('findet auch grosse Werte und Lücken', () => {
     const circle = { at, radius: 200 };

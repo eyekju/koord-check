@@ -93,7 +93,7 @@ const RING = `
   <li>Bei sehr vielen Kombinationen ist nur rot, was sicher nicht geht. Der Rest bleibt ohne Farbe.</li>
   <li>Grün heisst hier nur «im Umkreis», nicht «richtige Lösung».</li>
 </ul>
-<p>Bei «Rechnung» steht im leeren Feld und darunter, was noch möglich ist, zum Beispiel «Wert muss eine Zahl von 3 bis 12 sein». Geht nicht jede Zahl dazwischen, steht das dabei. «Grobe Grenzen» heisst: Ob jede Zahl dazwischen geht, ist nicht geprüft. «Übernehmen» trägt alle möglichen Werte ein.</p>`;
+<p>Bei «Rechnung» steht im leeren Feld und darunter, was noch möglich ist, zum Beispiel «Wert muss eine Zahl von 3 bis 12 sein». Der Hinweis kommt, sobald die schon eingetragenen Werte den Rest einschränken, auch wenn noch andere Variablen offen sind. Er wird mit jedem Wert genauer. Gibt es nach oben keine Grenze, steht «mindestens». Geht nicht jede Zahl dazwischen, steht das dabei. «Grobe Grenzen» heisst: Ob jede Zahl dazwischen geht, ist nicht geprüft. «Übernehmen» trägt alle möglichen Werte ein.</p>`;
 
 const TABS = [['Ergebnisse lesen', RESULTS.replace('<!--ring-->', RING)], ['Bedienung', USE]];
 
